@@ -1008,11 +1008,13 @@ bool PortWindowPollEvent(PortEvent *event)
             return true;
         case SDL_WINDOWEVENT:
             switch (sdl.window.event) {
+#ifndef __EMSCRIPTEN__
             case SDL_WINDOWEVENT_FOCUS_GAINED:
             case SDL_WINDOWEVENT_FOCUS_LOST:
                 event->type = PORT_EVENT_FOCUS;
                 event->down = sdl.window.event == SDL_WINDOWEVENT_FOCUS_GAINED;
                 return true;
+#endif
             case SDL_WINDOWEVENT_MINIMIZED:
             case SDL_WINDOWEVENT_RESTORED:
                 event->type = PORT_EVENT_MINIMISED;

@@ -98,6 +98,12 @@
       background: #f59e0b; color: #111827; font-size: 13px; font-weight: 700; cursor: pointer;
     }
     .mp-dlg-btn.secondary { background: rgba(255,255,255,0.1); color: #e5e7eb; }
+    #mpCefLayer {
+      position: fixed; inset: 0; pointer-events: none; z-index: 25; overflow: hidden;
+    }
+    .cef-frame {
+      position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent;
+    }
     #overlay {
       position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column;
       align-items: center; justify-content: center; gap: 14px;
@@ -124,6 +130,7 @@
     <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
   </div>
   <div id="mpNametags"></div>
+  <div id="mpCefLayer"></div>
   <div id="mpChat">
     <div id="mpChatLog"></div>
     <div id="mpChatInputWrap">
@@ -165,11 +172,14 @@
     const mpSport = params.get('sport') || '7777';
     const mpPass = params.get('pass') || '';
     const mpDL = params.get('dl') || '';
+    const mpCefWsUrl = params.get('cef') || '';
+    const mpCefBase = (params.get('cefBase') || '/cef').replace(/\/+$/, '');
 
     const canvas = document.getElementById('canvas');
     const hudStats = document.getElementById('hudStats');
     const mpStatusEl = document.getElementById('mpStatus');
     const mpNametagsEl = document.getElementById('mpNametags');
+    const mpCefLayer = document.getElementById('mpCefLayer');
     const mpChatEl = document.getElementById('mpChat');
     const mpChatLog = document.getElementById('mpChatLog');
     const mpChatInputWrap = document.getElementById('mpChatInputWrap');
@@ -446,7 +456,194 @@
       mpStatusEl.style.display = 'block';
       const idStr = pid >= 0 ? ('ID ' + pid + ' · ') : '';
       mpStatusEl.textContent = 'MP [' + mpNick + ']: ' + idStr + status + ' · ' + players + ' players · ' + vehs + ' vehs';
+      if (pid >= 0 && mpCefWsUrl) ensureCefConnected(pid);
     };
+
+    // ---- omp-cef Overlay Manager (compatible with gtavlc-web cef-shim.js) ----
+    let cefSocket = null;
+    let cefJoinedPid = -1;
+    let cefChatDisabled = false;
+    const cefBrowsers = new Map(); // id -> { iframe, focused, ready, queue }
+
+    function hasFocusedCefBrowser() {
+      for (const b of cefBrowsers.values()) {
+        if (b.focused && b.iframe.style.display !== 'none') return true;
+      }
+      return false;
+    }
+
+    function rewriteCefUrl(rawUrl, browserId) {
+      let target = String(rawUrl || '');
+      if (target.startsWith('http://cef/')) {
+        target = mpCefBase + '/' + target.slice('http://cef/'.length);
+      } else {
+        const m = /^https?:\/\/[^/]+\/cef\/(.*)$/.exec(target);
+        if (m) target = mpCefBase + '/' + m[1];
+      }
+      const u = new URL(target, location.href);
+      u.searchParams.set('cefBrowser', String(browserId));
+      return u.href;
+    }
+
+    function sendCefJson(obj) {
+      if (cefSocket && cefSocket.readyState === WebSocket.OPEN) {
+        cefSocket.send(JSON.stringify(obj));
+      }
+    }
+
+    function destroyCefBrowser(id) {
+      const entry = cefBrowsers.get(id);
+      if (!entry) return;
+      entry.iframe.remove();
+      cefBrowsers.delete(id);
+      if (!hasFocusedCefBrowser() && !activeDialog && !chatOpen) canvas.focus();
+    }
+
+    function handleCefCommand(name, args) {
+      if (name === 'ToggleChatInput') {
+        cefChatDisabled = !args[0];
+        return;
+      }
+      const id = Number(args[0]);
+      if (!Number.isFinite(id)) return;
+      if (name === 'CreateBrowser') {
+        const url = rewriteCefUrl(args[1], id);
+        const focused = Boolean(args[2]);
+        destroyCefBrowser(id);
+        const iframe = document.createElement('iframe');
+        iframe.className = 'cef-frame';
+        iframe.dataset.browserId = String(id);
+        iframe.setAttribute('allowtransparency', 'true');
+        iframe.style.pointerEvents = focused ? 'auto' : 'none';
+        iframe.src = url;
+        mpCefLayer.appendChild(iframe);
+        cefBrowsers.set(id, { iframe, focused, ready: false, queue: [] });
+        if (focused && document.pointerLockElement) {
+          try { document.exitPointerLock(); } catch (e) {}
+        }
+        pushLog('[cef] CreateBrowser id=' + id + ' focused=' + focused + ' url=' + url);
+      } else if (name === 'DestroyBrowser') {
+        destroyCefBrowser(id);
+        pushLog('[cef] DestroyBrowser id=' + id);
+      } else if (name === 'SetBrowserVisible') {
+        const entry = cefBrowsers.get(id);
+        if (entry) entry.iframe.style.display = args[1] ? 'block' : 'none';
+      } else if (name === 'FocusBrowser') {
+        const entry = cefBrowsers.get(id);
+        if (entry) {
+          entry.focused = Boolean(args[1]);
+          entry.iframe.style.pointerEvents = entry.focused ? 'auto' : 'none';
+          if (entry.focused && document.pointerLockElement) {
+            try { document.exitPointerLock(); } catch (e) {}
+          }
+        }
+      } else if (name === 'LoadUrl') {
+        const entry = cefBrowsers.get(id);
+        if (entry) {
+          entry.ready = false;
+          entry.iframe.src = rewriteCefUrl(args[1], id);
+        }
+      }
+    }
+
+    function deliverCefEvent(browserId, name, args) {
+      const msg = { sampCef: 1, type: 'event', name, args: Array.isArray(args) ? args : [] };
+      const deliverTo = (entry) => {
+        if (!entry) return;
+        if (entry.ready && entry.iframe.contentWindow) {
+          entry.iframe.contentWindow.postMessage(msg, '*');
+        } else {
+          entry.queue.push(msg);
+          if (entry.queue.length > 64) entry.queue.shift();
+        }
+      };
+      if (browserId !== undefined && browserId !== null && cefBrowsers.has(browserId)) {
+        deliverTo(cefBrowsers.get(browserId));
+      } else {
+        for (const entry of cefBrowsers.values()) deliverTo(entry);
+      }
+    }
+
+    function ensureCefConnected(pid) {
+      if (cefSocket && cefJoinedPid === pid) return;
+      cefJoinedPid = pid;
+      if (cefSocket) { try { cefSocket.close(); } catch (e) {} }
+      pushLog('[cef] connecting ' + mpCefWsUrl + ' for playerid=' + pid);
+      const ws = new WebSocket(mpCefWsUrl);
+      cefSocket = ws;
+      ws.onopen = () => sendCefJson({ type: 'join', playerid: pid });
+      ws.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.type === 'ready') {
+          pushLog('[cef] omp-cef ready for playerid=' + msg.playerid);
+        } else if (msg.type === 'command') {
+          handleCefCommand(msg.name, msg.args || []);
+        } else if (msg.type === 'event') {
+          deliverCefEvent(msg.browserId, msg.name, msg.args || []);
+        } else if (msg.type === 'closed') {
+          pushLog('[cef] closed: ' + (msg.reason || ''));
+        }
+      };
+      ws.onerror = () => pushLog('[cef] WebSocket error');
+    }
+
+    window.addEventListener('message', (ev) => {
+      const d = ev.data;
+      if (!d || d.sampCef !== 1) return;
+      let matchedId = -1;
+      let matchedEntry = null;
+      for (const [id, entry] of cefBrowsers.entries()) {
+        if (entry.iframe.contentWindow === ev.source) {
+          matchedId = id;
+          matchedEntry = entry;
+          break;
+        }
+      }
+      if (!matchedEntry) return;
+      if (d.type === 'hello') {
+        matchedEntry.ready = true;
+        try {
+          const vals = {};
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('gtavlc_cef_tok_')) vals[k.slice(15)] = localStorage.getItem(k);
+          }
+          if (Object.keys(vals).length > 0) {
+            matchedEntry.iframe.contentWindow.postMessage({ sampCef: 1, type: 'tokens', values: vals }, '*');
+          }
+        } catch (e) {}
+        while (matchedEntry.queue.length > 0) {
+          matchedEntry.iframe.contentWindow.postMessage(matchedEntry.queue.shift(), '*');
+        }
+      } else if (d.type === 'status') {
+        sendCefJson({ type: 'browser_created', browserId: matchedId, status: d.status || 200 });
+      } else if (d.type === 'emit' && typeof d.name === 'string') {
+        let browserId = matchedId;
+        let args = [];
+        if (Array.isArray(d.args) && d.args.length === 1 && typeof d.args[0] === 'string') {
+          try {
+            const parsed = JSON.parse(d.args[0]);
+            if (parsed && Array.isArray(parsed.args)) {
+              if (Number.isInteger(parsed.browser)) browserId = parsed.browser;
+              args = parsed.args;
+            } else {
+              args = d.args;
+            }
+          } catch {
+            args = d.args;
+          }
+        } else if (Array.isArray(d.args)) {
+          args = d.args;
+        }
+        sendCefJson({ type: 'emit', browserId, name: d.name, args });
+      } else if (d.type === 'token' && typeof d.key === 'string') {
+        try {
+          if (d.value === null || d.value === undefined) localStorage.removeItem('gtavlc_cef_tok_' + d.key);
+          else localStorage.setItem('gtavlc_cef_tok_' + d.key, String(d.value));
+        } catch (e) {}
+      }
+    });
 
     globalThis.__saMpSendChat = function (msg) {
       if (!msg || !Module.ccall) return;
@@ -478,7 +675,10 @@
         }
         return;
       }
-      if (!chatOpen && (e.key === 't' || e.key === 'T') && document.activeElement !== mpChatInput) {
+      if (hasFocusedCefBrowser()) {
+        return;
+      }
+      if (!chatOpen && !cefChatDisabled && (e.key === 't' || e.key === 'T') && document.activeElement !== mpChatInput) {
         e.preventDefault();
         e.stopPropagation();
         setChatOpen(true);
@@ -506,7 +706,7 @@
     window.addEventListener('pointerdown', unlockAudio);
     window.addEventListener('keydown', unlockAudio);
     canvas.addEventListener('click', () => {
-      if (chatOpen || activeDialog) return;
+      if (chatOpen || activeDialog || hasFocusedCefBrowser()) return;
       unlockAudio();
       canvas.focus();
       try {

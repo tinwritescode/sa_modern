@@ -3,9 +3,12 @@
 #include "samp_game.h"
 #include "raknet_client.h"
 
+#include "Buildings/Building.h"
 #include "Clothes/clothes.h"
+#include "Collision/ColStore.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
+#include "Core/Dummy.h"
 #include "Core/Game.h"
 #include "Core/Pools.h"
 #include "Core/Timer.h"
@@ -17,6 +20,8 @@
 #include "Maths/Quaternion.h"
 #include "ModelInfo/ModelInfo.h"
 #include "ModelInfo/VehicleModelInfo.h"
+#include "Objects/CutsceneObject.h"
+#include "Objects/Object.h"
 #include "Peds/CivilianPed.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
@@ -84,6 +89,12 @@ struct PendingPutInVeh {
     uint8_t seatId = 0;
 };
 
+struct WorldObjEntity {
+    CObject *obj = nullptr;
+    samp::WorldObject info;
+    bool pendingSpawn = true;
+};
+
 samp::RakNetClient gClient;
 bool gInitialized = false;
 bool gWsOpened = false;
@@ -93,6 +104,10 @@ uint16_t gLocalVehicleId = 0;
 std::vector<std::vector<uint8_t>> gInbox;
 std::map<uint16_t, RemotePedEntity> gRemotePeds;
 std::map<uint16_t, RemoteVehEntity> gRemoteVehs;
+std::map<uint16_t, WorldObjEntity> gWorldObjs;
+std::vector<samp::RemovedBuilding> gRemovedBuildings;
+uint32_t gRemovedEntityTotal = 0;
+uint32_t gSpawnedObjectCount = 0;
 PendingTeleport gPendingTp;
 PendingPutInVeh gPendingPutVeh;
 
@@ -174,6 +189,84 @@ void DestroyRemoteVeh(RemoteVehEntity &slot) {
         delete slot.veh;
         slot.veh = nullptr;
     }
+}
+
+void DestroyWorldObj(WorldObjEntity &slot) {
+    if (slot.obj) {
+        CWorld::Remove(slot.obj);
+        delete slot.obj;
+        slot.obj = nullptr;
+        if (gSpawnedObjectCount > 0) --gSpawnedObjectCount;
+    }
+}
+
+void TrySpawnWorldObj(WorldObjEntity &slot, int &streamBudget) {
+    if (slot.obj || !slot.pendingSpawn) return;
+    int model = static_cast<int>(slot.info.modelId);
+    // Built-in GTA SA models live in [0, 19999]; skip unloaded 0.3.DL custom negative/high IDs safely.
+    if (model < 0 || model >= 20000 || !CModelInfo::GetModelInfo(model)) {
+        slot.pendingSpawn = false;
+        return;
+    }
+    if (CPools::GetObjectPool().GetNoOfFreeSpaces() < 24) return;
+    if (!CStreaming::HasModelLoaded(model)) {
+        if (streamBudget > 0) {
+            CStreaming::RequestModel(model, STRFLAG_DONTDELETE);
+            --streamBudget;
+        }
+        return;
+    }
+    CBaseModelInfo *mi = CModelInfo::GetModelInfo(model);
+    if (mi) mi->SetAlpha(255);
+    CObject *obj = CObject::Create(model, false);
+    if (!obj) {
+        slot.pendingSpawn = false;
+        return;
+    }
+    obj->ObjectCreatedBy = MISSION_OBJECT;
+    obj->SetAreaCode(AREA_EVERYWHERE);
+    obj->SetPosition(slot.info.pos[0], slot.info.pos[1], slot.info.pos[2]);
+    obj->SetOrientation(slot.info.rot[0] * DEG_TO_RAD,
+                        slot.info.rot[1] * DEG_TO_RAD,
+                        slot.info.rot[2] * DEG_TO_RAD);
+    obj->UpdateRwMatrix();
+    obj->UpdateRwFrame();
+    CWorld::Add(obj);
+    slot.obj = obj;
+    slot.pendingSpawn = false;
+    ++gSpawnedObjectCount;
+    if (gSpawnedObjectCount <= 5 || (gSpawnedObjectCount % 50) == 0) {
+        std::fprintf(stderr, "[samp_mp] spawned world objects=%u (tracked=%zu)\n",
+                     gSpawnedObjectCount, gWorldObjs.size());
+    }
+}
+
+uint32_t ApplyRemoveBuilding(const samp::RemovedBuilding &rb) {
+    CVector center(rb.pos[0], rb.pos[1], rb.pos[2]);
+    float rSq = rb.radius * rb.radius;
+    uint32_t removed = 0;
+
+    auto stripEntity = [&](CEntity *e) {
+        if (!e || !e->GetIsVisible()) return;
+        if (rb.modelId != -1 && e->GetModelIndex() != rb.modelId) return;
+        CVector diff = e->GetPosition() - center;
+        if (diff.MagnitudeSqr() > rSq) return;
+        CWorld::Remove(e);
+        e->DeleteRwObject();
+        e->SetIsVisible(false);
+        e->SetUsesCollision(false);
+        ++removed;
+    };
+
+    auto &bPool = CPools::GetBuildingPool();
+    for (int i = 0; i < bPool.GetSize(); ++i) {
+        stripEntity(bPool.GetSlot(i));
+    }
+    auto &dPool = CPools::GetDummyPool();
+    for (int i = 0; i < dPool.GetSize(); ++i) {
+        stripEntity(dPool.GetSlot(i));
+    }
+    return removed;
 }
 
 void TrySpawnRemotePed(RemotePedEntity &slot) {
@@ -338,6 +431,16 @@ void UpdateNametags() {
     js_mp_nametags(json.c_str());
 }
 
+void RestoreCameraBehindPlayer() {
+    TheCamera.m_vectorMoveDuration = -1.0f;
+    TheCamera.m_vectorTrackDuration = -1.0f;
+    TheCamera.m_bVectorMoveScript = false;
+    TheCamera.m_bVectorTrackScript = false;
+    TheCamera.PersistPosition(false);
+    TheCamera.PersistLookAt(false);
+    TheCamera.RestoreWithJumpCut();
+}
+
 void SetupClientCallbacks() {
     samp::Callbacks cb;
     cb.sendRawDatagram = [](const uint8_t *data, size_t len) {
@@ -465,6 +568,95 @@ void SetupClientCallbacks() {
                      dlg.id, dlg.style, dlg.title.c_str());
         js_mp_dialog(dlg.id, dlg.style, dlg.title.c_str(), dlg.button1.c_str(), dlg.button2.c_str(), dlg.body.c_str());
     };
+    cb.onCameraPos = [](float x, float y, float z) {
+        CVector pos(x, y, z);
+        if ((TheCamera.GetPosition() - pos).MagnitudeSqr() > 22500.0f) {
+            CStreaming::LoadScene(pos);
+        }
+        TheCamera.SetCamPositionForFixedMode(pos, CVector(0.0f, 0.0f, 0.0f));
+        TheCamera.PersistPosition(true);
+    };
+    cb.onCameraLookAt = [](float x, float y, float z) {
+        TheCamera.TakeControlNoEntity(CVector(x, y, z), CCamera::TRANS_JUMP_CUT, 1);
+        TheCamera.PersistLookAt(true);
+    };
+    cb.onCameraBehind = []() {
+        RestoreCameraBehindPlayer();
+    };
+    cb.onInterpolateCamera = [](bool isPos, float fx, float fy, float fz,
+                                float tx, float ty, float tz, uint32_t timeMs, uint8_t cut) {
+        CVector from(fx, fy, fz);
+        CVector to(tx, ty, tz);
+        float dur = static_cast<float>(timeMs > 0 ? timeMs : 1);
+        bool smooth = (cut == 1);
+        if (isPos) {
+            if ((TheCamera.GetPosition() - from).MagnitudeSqr() > 22500.0f) {
+                CStreaming::LoadScene(from);
+            }
+            TheCamera.SetCamPositionForFixedMode(from, CVector(0.0f, 0.0f, 0.0f));
+            TheCamera.VectorMoveLinear(&to, &from, dur, smooth);
+            TheCamera.PersistPosition(true);
+        } else {
+            TheCamera.TakeControlNoEntity(from, smooth ? CCamera::TRANS_INTERPOLATION : CCamera::TRANS_JUMP_CUT, 1);
+            TheCamera.VectorTrackLinear(&to, &from, dur, smooth);
+            TheCamera.PersistLookAt(true);
+        }
+    };
+    cb.onSetInterior = [](uint8_t interiorId) {
+        CGame::currArea = static_cast<int32>(interiorId);
+        if (CPlayerPed *p = FindPlayerPed()) {
+            p->SetAreaCode(interiorId);
+            if (p->m_pMyVehicle) p->m_pMyVehicle->SetAreaCode(interiorId);
+            CColStore::RequestCollision(p->GetPosition(), interiorId);
+        }
+        std::fprintf(stderr, "[samp_mp] set interior=%u\n", interiorId);
+    };
+    cb.onObjectCreate = [](const samp::WorldObject &obj) {
+        auto &slot = gWorldObjs[obj.id];
+        DestroyWorldObj(slot);
+        slot.info = obj;
+        slot.pendingSpawn = true;
+    };
+    cb.onObjectSetPos = [](uint16_t id, float x, float y, float z) {
+        auto it = gWorldObjs.find(id);
+        if (it == gWorldObjs.end()) return;
+        it->second.info.pos[0] = x;
+        it->second.info.pos[1] = y;
+        it->second.info.pos[2] = z;
+        if (it->second.obj) {
+            it->second.obj->SetPosition(x, y, z);
+            it->second.obj->UpdateRwMatrix();
+            it->second.obj->UpdateRwFrame();
+        }
+    };
+    cb.onObjectSetRot = [](uint16_t id, float rx, float ry, float rz) {
+        auto it = gWorldObjs.find(id);
+        if (it == gWorldObjs.end()) return;
+        it->second.info.rot[0] = rx;
+        it->second.info.rot[1] = ry;
+        it->second.info.rot[2] = rz;
+        if (it->second.obj) {
+            it->second.obj->SetOrientation(rx * DEG_TO_RAD, ry * DEG_TO_RAD, rz * DEG_TO_RAD);
+            it->second.obj->UpdateRwMatrix();
+            it->second.obj->UpdateRwFrame();
+        }
+    };
+    cb.onObjectDestroy = [](uint16_t id) {
+        auto it = gWorldObjs.find(id);
+        if (it != gWorldObjs.end()) {
+            DestroyWorldObj(it->second);
+            gWorldObjs.erase(it);
+        }
+    };
+    cb.onRemoveBuilding = [](const samp::RemovedBuilding &rb) {
+        gRemovedBuildings.push_back(rb);
+        uint32_t n = ApplyRemoveBuilding(rb);
+        gRemovedEntityTotal += n;
+        if (gRemovedBuildings.size() <= 5 || (gRemovedBuildings.size() % 50) == 0) {
+            std::fprintf(stderr, "[samp_mp] RemoveBuilding rules=%zu removed_entities=%u\n",
+                         gRemovedBuildings.size(), gRemovedEntityTotal);
+        }
+    };
     cb.onUnhandledRpc = [](uint8_t rpcId) {
         static uint32_t seen[256] = {};
         if (++seen[rpcId] == 1) {
@@ -553,7 +745,7 @@ void SampWebTick() {
             player->m_fCurrentHeading = rad;
             player->m_fDesiredHeading = rad;
         }
-        TheCamera.RestoreWithJumpCut();
+        RestoreCameraBehindPlayer();
         std::fprintf(stderr, "[samp_mp] teleported local player to (%.2f, %.2f, %.2f)\n",
                      gPendingTp.x, gPendingTp.y, gPendingTp.z);
     }
@@ -574,6 +766,14 @@ void SampWebTick() {
             gLocalVehicleId = gPendingPutVeh.vehicleId;
             gClient.sendEnterVehicle(gLocalVehicleId, 0);
             std::fprintf(stderr, "[samp_mp] warped local player into vehicle id=%u\n", gLocalVehicleId);
+        }
+    }
+
+    // Stream & spawn server objects (budgeted per frame so bulk streamer bursts stay smooth)
+    int objStreamBudget = 32;
+    for (auto &kv : gWorldObjs) {
+        if (kv.second.pendingSpawn) {
+            TrySpawnWorldObj(kv.second, objStreamBudget);
         }
     }
 

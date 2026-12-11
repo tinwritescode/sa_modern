@@ -50,7 +50,7 @@ def pick_free_port():
         return s.getsockname()[1]
 
 
-def make_handler(build_dir: str, web_dir: str, assets_dir: str, manifest_bytes: bytes):
+def make_handler(build_dir: str, web_dir: str, assets_dir: str, manifest_bytes: bytes, cef_dir: str = None, public_dir: str = None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -131,11 +131,24 @@ def make_handler(build_dir: str, web_dir: str, assets_dir: str, manifest_bytes: 
                 if os.path.commonpath([assets_dir, full]) == assets_dir and os.path.isfile(full):
                     self._send_file(full)
                     return
+                if not public_dir:
+                    self.send_error(404)
+                    return
+
+            if cef_dir and path.startswith("/cef/"):
+                rel = os.path.normpath(path[len("/cef/"):]).lstrip("/")
+                full = os.path.join(cef_dir, rel)
+                if os.path.commonpath([cef_dir, full]) == cef_dir and os.path.isfile(full):
+                    self._send_file(full)
+                    return
                 self.send_error(404)
                 return
 
             rel = os.path.normpath(path.lstrip("/"))
-            for base in (build_dir, web_dir):
+            bases = [build_dir, web_dir]
+            if public_dir:
+                bases.append(public_dir)
+            for base in bases:
                 full = os.path.join(base, rel)
                 if os.path.commonpath([base, full]) == base and os.path.isfile(full):
                     self._send_file(full)
@@ -150,6 +163,8 @@ def main():
     ap.add_argument("--build", required=True)
     ap.add_argument("--web", required=True)
     ap.add_argument("--assets", required=True)
+    ap.add_argument("--cef-dir", default="", help="Optional directory of CEF UI pages served at /cef/")
+    ap.add_argument("--public-dir", default="", help="Optional static public root (serves /cef/, /skins/, /logo.png, etc.)")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--include-streams", action="store_true")
     args = ap.parse_args()
@@ -157,10 +172,12 @@ def main():
     build_dir = os.path.abspath(args.build)
     web_dir = os.path.abspath(args.web)
     assets_dir = os.path.abspath(args.assets)
+    cef_dir = os.path.abspath(args.cef_dir) if args.cef_dir else None
+    public_dir = os.path.abspath(args.public_dir) if args.public_dir else None
     manifest = build_manifest(assets_dir, include_streams=args.include_streams)
     port = args.port or pick_free_port()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(build_dir, web_dir, assets_dir, manifest))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(build_dir, web_dir, assets_dir, manifest, cef_dir, public_dir))
     print(f"SERVING http://127.0.0.1:{port}/gta_sa.html (manifest {len(manifest)} bytes)", flush=True)
     httpd.serve_forever()
 

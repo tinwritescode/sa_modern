@@ -51,12 +51,18 @@ constexpr uint8_t RPC_CLIENT_JOIN = 25;
 constexpr uint8_t RPC_ENTER_VEHICLE = 26;
 constexpr uint8_t RPC_SET_PLAYER_TIME = 29;
 constexpr uint8_t RPC_WORLD_PLAYER_ADD = 32;
+constexpr uint8_t RPC_REMOVE_BUILDING = 43;
+constexpr uint8_t RPC_CREATE_OBJECT = 44;
+constexpr uint8_t RPC_SET_OBJECT_POS = 45;
+constexpr uint8_t RPC_SET_OBJECT_ROT = 46;
+constexpr uint8_t RPC_DESTROY_OBJECT = 47;
 constexpr uint8_t RPC_COMMAND = 50;
 constexpr uint8_t RPC_SPAWN = 52;
 constexpr uint8_t RPC_SHOW_DIALOG = 61;
 constexpr uint8_t RPC_DIALOG_RESPONSE = 62;
 constexpr uint8_t RPC_SET_SPAWN_INFO = 68;
 constexpr uint8_t RPC_PUT_PLAYER_IN_VEHICLE = 70;
+constexpr uint8_t RPC_INTERPOLATE_CAMERA = 82;
 constexpr uint8_t RPC_CLIENT_MESSAGE = 93;
 constexpr uint8_t RPC_SET_WORLD_TIME = 94;
 constexpr uint8_t RPC_CHAT = 101;
@@ -69,6 +75,7 @@ constexpr uint8_t RPC_INIT_GAME = 139;
 constexpr uint8_t RPC_SET_WEATHER = 152;
 constexpr uint8_t RPC_SET_PLAYER_SKIN = 153;
 constexpr uint8_t RPC_EXIT_VEHICLE = 154;
+constexpr uint8_t RPC_SET_INTERIOR = 156;
 constexpr uint8_t RPC_SET_CAMERA_POS = 157;
 constexpr uint8_t RPC_SET_CAMERA_LOOK_AT = 158;
 constexpr uint8_t RPC_SET_VEHICLE_POS = 159;
@@ -612,9 +619,18 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
             spectating_ = (toggle != 0);
             if (spectating_) {
                 setState(ConnState::Joined, "Spectating (login screen)");
-            } else if (wasSpec && !spawnRequested_ && state_ < ConnState::Spawned) {
+            } else if (wasSpec && state_ < ConnState::Spawned) {
                 spawnRequested_ = true;
-                requestClass(0);
+                if (spawnInfo_.valid) {
+                    sendSpawn();
+                    setState(ConnState::Spawned, "Spawned in world");
+                    if (cb_.onLocalTeleport) {
+                        cb_.onLocalTeleport(spawnInfo_.pos[0], spawnInfo_.pos[1], spawnInfo_.pos[2], spawnInfo_.angle, true);
+                    }
+                    if (cb_.onCameraBehind) cb_.onCameraBehind();
+                } else {
+                    requestClass(0);
+                }
             }
         }
         return;
@@ -892,6 +908,60 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
     }
     case RPC_SET_CAMERA_BEHIND: {
         if (cb_.onCameraBehind) cb_.onCameraBehind();
+        return;
+    }
+    case RPC_INTERPOLATE_CAMERA: {
+        bool isPos = false;
+        float fx = 0, fy = 0, fz = 0, tx = 0, ty = 0, tz = 0;
+        uint32_t timeMs = 0;
+        uint8_t cut = 2;
+        if (bs.readBit(isPos) && bs.read(fx) && bs.read(fy) && bs.read(fz) &&
+            bs.read(tx) && bs.read(ty) && bs.read(tz) && bs.read(timeMs) && bs.read(cut)) {
+            if (cb_.onInterpolateCamera) cb_.onInterpolateCamera(isPos, fx, fy, fz, tx, ty, tz, timeMs, cut);
+        }
+        return;
+    }
+    case RPC_SET_INTERIOR: {
+        uint8_t interior = 0;
+        if (bs.read(interior) && cb_.onSetInterior) cb_.onSetInterior(interior);
+        return;
+    }
+    case RPC_REMOVE_BUILDING: {
+        RemovedBuilding rb;
+        if (bs.read(rb.modelId) && bs.read(rb.pos[0]) && bs.read(rb.pos[1]) && bs.read(rb.pos[2]) && bs.read(rb.radius)) {
+            if (cb_.onRemoveBuilding) cb_.onRemoveBuilding(rb);
+        }
+        return;
+    }
+    case RPC_CREATE_OBJECT: {
+        WorldObject obj;
+        if (bs.read(obj.id) && bs.read(obj.modelId) &&
+            bs.read(obj.pos[0]) && bs.read(obj.pos[1]) && bs.read(obj.pos[2]) &&
+            bs.read(obj.rot[0]) && bs.read(obj.rot[1]) && bs.read(obj.rot[2]) &&
+            bs.read(obj.drawDistance)) {
+            if (cb_.onObjectCreate) cb_.onObjectCreate(obj);
+        }
+        return;
+    }
+    case RPC_SET_OBJECT_POS: {
+        uint16_t id = 0;
+        float x = 0, y = 0, z = 0;
+        if (bs.read(id) && bs.read(x) && bs.read(y) && bs.read(z)) {
+            if (cb_.onObjectSetPos) cb_.onObjectSetPos(id, x, y, z);
+        }
+        return;
+    }
+    case RPC_SET_OBJECT_ROT: {
+        uint16_t id = 0;
+        float rx = 0, ry = 0, rz = 0;
+        if (bs.read(id) && bs.read(rx) && bs.read(ry) && bs.read(rz)) {
+            if (cb_.onObjectSetRot) cb_.onObjectSetRot(id, rx, ry, rz);
+        }
+        return;
+    }
+    case RPC_DESTROY_OBJECT: {
+        uint16_t id = 0;
+        if (bs.read(id) && cb_.onObjectDestroy) cb_.onObjectDestroy(id);
         return;
     }
     default:

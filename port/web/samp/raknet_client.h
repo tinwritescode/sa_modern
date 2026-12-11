@@ -104,6 +104,20 @@ struct SpawnInfo {
     float angle = 0.0f;
 };
 
+struct WorldObject {
+    uint16_t id = 0;
+    uint32_t modelId = 0;
+    float pos[3] = {0, 0, 0};
+    float rot[3] = {0, 0, 0};  // degrees
+    float drawDistance = 0.0f;
+};
+
+struct RemovedBuilding {
+    int32_t modelId = -1;
+    float pos[3] = {0, 0, 0};
+    float radius = 0.0f;
+};
+
 struct Callbacks {
     std::function<void(const uint8_t *data, size_t len)> sendRawDatagram;
     std::function<void(uint32_t rgba, const std::string &text)> onChatMessage;
@@ -125,6 +139,13 @@ struct Callbacks {
     std::function<void(float x, float y, float z)> onCameraPos;
     std::function<void(float x, float y, float z)> onCameraLookAt;
     std::function<void()> onCameraBehind;
+    std::function<void(bool isPos, float fx, float fy, float fz, float tx, float ty, float tz, uint32_t timeMs, uint8_t cut)> onInterpolateCamera;
+    std::function<void(uint8_t interiorId)> onSetInterior;
+    std::function<void(const WorldObject &obj)> onObjectCreate;
+    std::function<void(uint16_t objectId, float x, float y, float z)> onObjectSetPos;
+    std::function<void(uint16_t objectId, float rx, float ry, float rz)> onObjectSetRot;
+    std::function<void(uint16_t objectId)> onObjectDestroy;
+    std::function<void(const RemovedBuilding &rb)> onRemoveBuilding;
     std::function<void(uint8_t rpcId)> onUnhandledRpc;
 };
 
