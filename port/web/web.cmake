@@ -16,7 +16,7 @@ target_link_options(gta_sa PRIVATE
   -sNO_EXIT_RUNTIME=1
   -sFORCE_FILESYSTEM=1
   -sGL_ENABLE_GET_PROC_ADDRESS=1
-  "-sEXPORTED_FUNCTIONS=['_main','_malloc','_free','_SampWebOnWsOpen','_SampWebOnWsMessage','_SampWebOnWsClose','_SampWebSendChat']"
+  "-sEXPORTED_FUNCTIONS=['_main','_malloc','_free','_SampWebOnWsOpen','_SampWebOnWsMessage','_SampWebOnWsClose','_SampWebSendChat','_SampWebDialogResponse']"
   "-sEXPORTED_RUNTIME_METHODS=['ccall','cwrap','HEAPU8','HEAPU32','HEAP32','FS','UTF8ToString']"
   "--shell-file=${ROOT}/port/web/shell.html"
 )

@@ -17,6 +17,24 @@
     }
     #hud b { color: #fbbf24; }
     #mpStatus { color: #34d399; font-weight: 600; display: none; }
+    #mpNametags {
+      position: fixed; inset: 0; z-index: 15; pointer-events: none; overflow: hidden;
+    }
+    .mp-tag {
+      position: absolute; transform: translate(-50%, -100%);
+      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      white-space: nowrap; user-select: none;
+    }
+    .mp-tag-name {
+      font-size: 13px; font-weight: 700; letter-spacing: 0.01em;
+      text-shadow: 0 1px 2px #000, 1px 0 2px #000, -1px 0 2px #000, 0 -1px 2px #000;
+    }
+    .mp-tag-bar {
+      width: 58px; height: 5px; background: rgba(0,0,0,0.75);
+      border: 1px solid rgba(0,0,0,0.95); border-radius: 2px; overflow: hidden;
+    }
+    .mp-tag-hp { height: 100%; background: linear-gradient(90deg, #dc2626, #ef4444); }
+    .mp-tag-ar { height: 100%; background: linear-gradient(90deg, #cbd5e1, #f8fafc); }
     #mpChat {
       position: fixed; top: 12px; left: 12px; z-index: 22; width: 520px; max-width: calc(100vw - 24px);
       display: none; flex-direction: column; gap: 6px; pointer-events: none;
@@ -33,6 +51,53 @@
       border: 1px solid rgba(255,255,255,0.28); background: rgba(10, 14, 22, 0.86);
       color: #fff; font-size: 13px; outline: none;
     }
+    /* SA-MP / open.mp RPC_ShowDialog (styles 0..5) */
+    #mpDialogBackdrop {
+      position: fixed; inset: 0; z-index: 40; display: none;
+      align-items: center; justify-content: center;
+      background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(2px);
+    }
+    #mpDialogBox {
+      width: 500px; max-width: calc(100vw - 32px); max-height: calc(100vh - 48px);
+      display: flex; flex-direction: column;
+      background: rgba(14, 17, 24, 0.94); border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.7); overflow: hidden;
+    }
+    #mpDialogTitle {
+      padding: 10px 14px; font-size: 14px; font-weight: 700;
+      background: rgba(255,255,255,0.06); border-bottom: 1px solid rgba(255,255,255,0.1);
+    }
+    #mpDialogBody {
+      padding: 12px 14px; font-size: 13px; line-height: 1.45;
+      overflow-y: auto; max-height: 340px; white-space: pre-wrap;
+    }
+    .mp-dlg-list { display: flex; flex-direction: column; gap: 3px; }
+    .mp-dlg-row {
+      display: flex; gap: 12px; padding: 6px 9px; border-radius: 5px;
+      cursor: pointer; background: rgba(255,255,255,0.03);
+    }
+    .mp-dlg-row:hover { background: rgba(255,255,255,0.09); }
+    .mp-dlg-row.selected { background: rgba(245, 158, 11, 0.3); outline: 1px solid rgba(251, 191, 36, 0.7); }
+    .mp-dlg-row.header {
+      cursor: default; background: rgba(255,255,255,0.08);
+      font-weight: 700; color: #fbbf24; margin-bottom: 2px;
+    }
+    .mp-dlg-col { flex: 1; min-width: 0; }
+    #mpDialogInputWrap { padding: 0 14px 10px; display: none; }
+    #mpDialogInput {
+      width: 100%; padding: 8px 10px; border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.55);
+      color: #fff; font-size: 13px; outline: none;
+    }
+    #mpDialogActions {
+      display: flex; justify-content: center; gap: 10px;
+      padding: 10px 14px 12px; border-top: 1px solid rgba(255,255,255,0.08);
+    }
+    .mp-dlg-btn {
+      min-width: 96px; padding: 7px 16px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2);
+      background: #f59e0b; color: #111827; font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    .mp-dlg-btn.secondary { background: rgba(255,255,255,0.1); color: #e5e7eb; }
     #overlay {
       position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column;
       align-items: center; justify-content: center; gap: 14px;
@@ -58,10 +123,24 @@
   <div id="stage">
     <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
   </div>
+  <div id="mpNametags"></div>
   <div id="mpChat">
     <div id="mpChatLog"></div>
     <div id="mpChatInputWrap">
-      <input id="mpChatInput" type="text" maxlength="144" placeholder="Say something or /pos (Enter to send, Esc to close)..." autocomplete="off">
+      <input id="mpChatInput" type="text" maxlength="144" placeholder="Say something or /menu, /car, /pos (Enter to send, Esc to close)..." autocomplete="off">
+    </div>
+  </div>
+  <div id="mpDialogBackdrop">
+    <div id="mpDialogBox">
+      <div id="mpDialogTitle"></div>
+      <div id="mpDialogBody"></div>
+      <div id="mpDialogInputWrap">
+        <input id="mpDialogInput" type="text" maxlength="128" autocomplete="off">
+      </div>
+      <div id="mpDialogActions">
+        <button id="mpDialogBtn1" class="mp-dlg-btn"></button>
+        <button id="mpDialogBtn2" class="mp-dlg-btn secondary"></button>
+      </div>
     </div>
   </div>
   <div id="hud">
@@ -89,10 +168,18 @@
     const canvas = document.getElementById('canvas');
     const hudStats = document.getElementById('hudStats');
     const mpStatusEl = document.getElementById('mpStatus');
+    const mpNametagsEl = document.getElementById('mpNametags');
     const mpChatEl = document.getElementById('mpChat');
     const mpChatLog = document.getElementById('mpChatLog');
     const mpChatInputWrap = document.getElementById('mpChatInputWrap');
     const mpChatInput = document.getElementById('mpChatInput');
+    const mpDialogBackdrop = document.getElementById('mpDialogBackdrop');
+    const mpDialogTitle = document.getElementById('mpDialogTitle');
+    const mpDialogBody = document.getElementById('mpDialogBody');
+    const mpDialogInputWrap = document.getElementById('mpDialogInputWrap');
+    const mpDialogInput = document.getElementById('mpDialogInput');
+    const mpDialogBtn1 = document.getElementById('mpDialogBtn1');
+    const mpDialogBtn2 = document.getElementById('mpDialogBtn2');
     const overlay = document.getElementById('overlay');
     const overlayMsg = document.getElementById('overlayMsg');
     const startBtn = document.getElementById('startBtn');
@@ -115,11 +202,9 @@
       logEl.textContent = logLines.join('\n');
     }
 
-    function appendSampChat(rgba, text) {
-      const line = document.createElement('div');
-      const r = (rgba >>> 24) & 255, g = (rgba >>> 16) & 255, b = (rgba >>> 8) & 255;
-      let curColor = `rgb(${r},${g},${b})`;
-      const parts = text.split(/(\{[0-9a-fA-F]{6}\})/g);
+    function renderSampColorText(container, text, defaultColor) {
+      let curColor = defaultColor || '#ffffff';
+      const parts = String(text || '').split(/(\{[0-9a-fA-F]{6}\})/g);
       for (const part of parts) {
         if (/^\{[0-9a-fA-F]{6}\}$/.test(part)) {
           curColor = '#' + part.slice(1, 7);
@@ -127,12 +212,175 @@
           const span = document.createElement('span');
           span.style.color = curColor;
           span.textContent = part;
-          line.appendChild(span);
+          container.appendChild(span);
         }
       }
+    }
+
+    function appendSampChat(rgba, text) {
+      const line = document.createElement('div');
+      const r = (rgba >>> 24) & 255, g = (rgba >>> 16) & 255, b = (rgba >>> 8) & 255;
+      renderSampColorText(line, text, `rgb(${r},${g},${b})`);
       mpChatLog.appendChild(line);
       while (mpChatLog.children.length > 10) mpChatLog.removeChild(mpChatLog.firstChild);
     }
+
+    // ---- SA-MP Dialog UI (styles 0..5) ----
+    let activeDialog = null;
+    let dialogSelectedIdx = 0;
+
+    function closeDialog() {
+      activeDialog = null;
+      mpDialogBackdrop.style.display = 'none';
+      canvas.focus();
+    }
+
+    function submitDialog(response) {
+      if (!activeDialog) return;
+      const d = activeDialog;
+      let listItem = -1;
+      let inputText = '';
+      if (d.style === 1 || d.style === 3) {
+        inputText = mpDialogInput.value;
+      } else if (d.style === 2 || d.style === 4 || d.style === 5) {
+        listItem = dialogSelectedIdx;
+        inputText = (d.rows && d.rows[dialogSelectedIdx]) ? d.rows[dialogSelectedIdx] : '';
+      }
+      closeDialog();
+      if (Module.ccall) {
+        Module.ccall('SampWebDialogResponse', null, ['number', 'number', 'number', 'string'], [d.id, response, listItem, inputText]);
+      }
+    }
+
+    mpDialogBtn1.addEventListener('click', () => submitDialog(1));
+    mpDialogBtn2.addEventListener('click', () => submitDialog(0));
+
+    globalThis.__saMpDialog = function (id, style, title, btn1, btn2, body) {
+      if (id < 0) {
+        closeDialog();
+        return;
+      }
+      if (document.pointerLockElement) document.exitPointerLock();
+      activeDialog = { id, style, rows: [] };
+      dialogSelectedIdx = 0;
+
+      mpDialogTitle.innerHTML = '';
+      renderSampColorText(mpDialogTitle, title, '#fbbf24');
+      mpDialogBody.innerHTML = '';
+
+      const isList = (style === 2 || style === 4 || style === 5);
+      const isInput = (style === 1 || style === 3);
+
+      if (isList) {
+        const lines = String(body || '').replace(/\r/g, '').split('\n').filter((l, i, arr) => i < arr.length - 1 || l.length > 0);
+        const listEl = document.createElement('div');
+        listEl.className = 'mp-dlg-list';
+        let startIdx = 0;
+        if (style === 5 && lines.length > 0) {
+          const hdr = document.createElement('div');
+          hdr.className = 'mp-dlg-row header';
+          for (const col of lines[0].split('\t')) {
+            const c = document.createElement('div');
+            c.className = 'mp-dlg-col';
+            renderSampColorText(c, col, '#fbbf24');
+            hdr.appendChild(c);
+          }
+          listEl.appendChild(hdr);
+          startIdx = 1;
+        }
+        const itemLines = lines.slice(startIdx);
+        activeDialog.rows = itemLines.map((l) => l.split('\t')[0].replace(/\{[0-9a-fA-F]{6}\}/g, ''));
+        const rowEls = [];
+        itemLines.forEach((rawLine, idx) => {
+          const row = document.createElement('div');
+          row.className = 'mp-dlg-row' + (idx === 0 ? ' selected' : '');
+          const cols = (style === 4 || style === 5) ? rawLine.split('\t') : [rawLine];
+          for (const col of cols) {
+            const c = document.createElement('div');
+            c.className = 'mp-dlg-col';
+            renderSampColorText(c, col, '#e5e7eb');
+            row.appendChild(c);
+          }
+          row.addEventListener('click', () => {
+            rowEls.forEach((el) => el.classList.remove('selected'));
+            row.classList.add('selected');
+            dialogSelectedIdx = idx;
+          });
+          row.addEventListener('dblclick', () => {
+            dialogSelectedIdx = idx;
+            submitDialog(1);
+          });
+          rowEls.push(row);
+          listEl.appendChild(row);
+        });
+        mpDialogBody.appendChild(listEl);
+      } else {
+        renderSampColorText(mpDialogBody, body, '#e5e7eb');
+      }
+
+      mpDialogInputWrap.style.display = isInput ? 'block' : 'none';
+      if (isInput) {
+        mpDialogInput.type = (style === 3) ? 'password' : 'text';
+        mpDialogInput.value = '';
+      }
+
+      mpDialogBtn1.textContent = btn1 || 'OK';
+      mpDialogBtn2.textContent = btn2 || '';
+      mpDialogBtn2.style.display = btn2 ? 'inline-block' : 'none';
+
+      mpDialogBackdrop.style.display = 'flex';
+      if (isInput) setTimeout(() => mpDialogInput.focus(), 10);
+    };
+
+    globalThis.__saMpSubmitDialog = function (response, listItem, inputText) {
+      if (!activeDialog) return;
+      if (typeof listItem === 'number') dialogSelectedIdx = listItem;
+      if (typeof inputText === 'string') mpDialogInput.value = inputText;
+      submitDialog(response ? 1 : 0);
+    };
+
+    // ---- 3D Nametags renderer ----
+    globalThis.__saMpNametags = function (jsonStr) {
+      let tags;
+      try { tags = JSON.parse(jsonStr); } catch { return; }
+      mpNametagsEl.innerHTML = '';
+      for (const t of tags) {
+        const el = document.createElement('div');
+        el.className = 'mp-tag';
+        const scale = Math.max(0.72, Math.min(1.05, 1.1 - t.d * 0.008));
+        el.style.left = (t.x * 100).toFixed(2) + '%';
+        el.style.top = (t.y * 100).toFixed(2) + '%';
+        el.style.transform = `translate(-50%, -100%) scale(${scale.toFixed(2)})`;
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'mp-tag-name';
+        const r = (t.color >>> 24) & 255, g = (t.color >>> 16) & 255, b = (t.color >>> 8) & 255;
+        const bright = (r + g + b) < 80 ? '#f8fafc' : `rgb(${r},${g},${b})`;
+        nameEl.style.color = bright;
+        nameEl.textContent = `${t.name} (${t.id})`;
+        el.appendChild(nameEl);
+
+        if (t.ar > 0) {
+          const arBar = document.createElement('div');
+          arBar.className = 'mp-tag-bar';
+          const arFill = document.createElement('div');
+          arFill.className = 'mp-tag-ar';
+          arFill.style.width = Math.max(0, Math.min(100, t.ar)) + '%';
+          arBar.appendChild(arFill);
+          el.appendChild(arBar);
+        }
+
+        const hpBar = document.createElement('div');
+        hpBar.className = 'mp-tag-bar';
+        const hpFill = document.createElement('div');
+        hpFill.className = 'mp-tag-hp';
+        hpFill.style.width = Math.max(0, Math.min(100, t.hp)) + '%';
+        hpBar.appendChild(hpFill);
+        el.appendChild(hpBar);
+
+        mpNametagsEl.appendChild(el);
+      }
+    };
 
     // ---- WebSocket <-> WASM RakNet bridge ----
     let mpSocket = null;
@@ -186,7 +434,6 @@
       Module.ccall('SampWebSendChat', null, ['string'], [msg]);
     };
 
-    // Press T to type SA-MP chat / commands without leaking keystrokes to SDL2
     let chatOpen = false;
     function setChatOpen(open) {
       chatOpen = open;
@@ -201,6 +448,17 @@
     }
     window.addEventListener('keydown', (e) => {
       if (!mpWsUrl) return;
+      if (activeDialog) {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitDialog(1);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          submitDialog(0);
+        }
+        return;
+      }
       if (!chatOpen && (e.key === 't' || e.key === 'T') && document.activeElement !== mpChatInput) {
         e.preventDefault();
         e.stopPropagation();
@@ -229,7 +487,7 @@
     window.addEventListener('pointerdown', unlockAudio);
     window.addEventListener('keydown', unlockAudio);
     canvas.addEventListener('click', () => {
-      if (chatOpen) return;
+      if (chatOpen || activeDialog) return;
       unlockAudio();
       canvas.focus();
       try {

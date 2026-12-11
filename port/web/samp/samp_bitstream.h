@@ -238,6 +238,80 @@ public:
         if (len > 0) writeBits(reinterpret_cast<const uint8_t *>(s.data()), size_t(len) * 8, true);
     }
 
+    // RakNet 3.62 StringCompressor::DecodeString (exact English Huffman frequency table).
+    bool readCompressedStr(std::string &out, size_t maxChars = 4096) {
+        struct Node {
+            uint8_t value = 0;
+            uint32_t weight = 0;
+            Node *left = nullptr;
+            Node *right = nullptr;
+        };
+        struct Tree {
+            std::vector<Node> pool;
+            Node *root = nullptr;
+            Tree() {
+                static const uint32_t freq[256] = {
+                    0,0,0,0,0,0,0,0,0,0,722,0,0,2,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+                    11084,58,63,1,0,31,0,317,64,64,44,0,695,62,980,266,
+                    69,67,56,7,73,3,14,2,69,1,167,9,1,2,25,94,
+                    0,195,139,34,96,48,103,56,125,653,21,5,23,64,85,44,
+                    34,7,92,76,147,12,14,57,15,39,15,1,1,1,2,3,
+                    0,3611,845,1077,1884,5870,841,1057,2501,3212,164,531,2019,1330,3056,4037,
+                    848,47,2586,2919,4771,1707,535,1106,152,1243,100,0,2,0,10,0,
+                    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+                    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+                    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+                    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+                };
+                pool.reserve(512);
+                std::vector<Node *> list;
+                list.reserve(256);
+                auto insertSorted = [&](Node *n) {
+                    auto it = list.begin();
+                    while (it != list.end() && (*it)->weight < n->weight) ++it;
+                    list.insert(it, n);
+                };
+                for (int i = 0; i < 256; ++i) {
+                    pool.push_back(Node{static_cast<uint8_t>(i), freq[i] ? freq[i] : 1u, nullptr, nullptr});
+                    insertSorted(&pool.back());
+                }
+                while (list.size() > 1) {
+                    Node *lesser = list[0];
+                    Node *greater = list[1];
+                    list.erase(list.begin(), list.begin() + 2);
+                    pool.push_back(Node{0, lesser->weight + greater->weight, lesser, greater});
+                    insertSorted(&pool.back());
+                }
+                root = list[0];
+            }
+        };
+        static const Tree kTree;
+
+        out.clear();
+        uint16_t bitLen = 0;
+        if (!readCompressedU16(bitLen)) return false;
+        if (bitLen == 0) return true;
+        if (unreadBits() < bitLen) return false;
+
+        const Node *cur = kTree.root;
+        for (uint16_t i = 0; i < bitLen; ++i) {
+            bool bit = false;
+            if (!readBit(bit)) return false;
+            cur = bit ? cur->right : cur->left;
+            if (!cur) return false;
+            if (!cur->left && !cur->right) {
+                if (cur->value == 0) {
+                    // Stop at NUL terminator, skipping any padding bits in this string
+                    if (i + 1 < bitLen) ignoreBits(bitLen - (i + 1));
+                    return true;
+                }
+                if (out.size() < maxChars) out.push_back(static_cast<char>(cur->value));
+                cur = kTree.root;
+            }
+        }
+        return true;
+    }
+
 private:
     void ensureBits(size_t extra) {
         size_t neededBytes = (writeBits_ + extra + 7) >> 3;

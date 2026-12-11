@@ -29,6 +29,7 @@ constexpr uint8_t ID_CONNECTION_REQUEST_ACCEPTED = 34;
 constexpr uint8_t ID_CONNECTION_BANNED = 36;
 constexpr uint8_t ID_INVALID_PASSWORD = 37;
 constexpr uint8_t ID_TIMESTAMP = 40;
+constexpr uint8_t ID_VEHICLE_SYNC = 200;
 constexpr uint8_t ID_PLAYER_SYNC = 207;
 
 // RakNet 3.62 (RAKNET_LEGACY) reliability enum (+6 offset)
@@ -46,11 +47,15 @@ constexpr uint8_t RPC_SET_PLAYER_POS = 12;
 constexpr uint8_t RPC_SET_PLAYER_POS_FINDZ = 13;
 constexpr uint8_t RPC_SET_PLAYER_FACING_ANGLE = 19;
 constexpr uint8_t RPC_CLIENT_JOIN = 25;
+constexpr uint8_t RPC_ENTER_VEHICLE = 26;
 constexpr uint8_t RPC_SET_PLAYER_TIME = 29;
 constexpr uint8_t RPC_WORLD_PLAYER_ADD = 32;
 constexpr uint8_t RPC_COMMAND = 50;
 constexpr uint8_t RPC_SPAWN = 52;
+constexpr uint8_t RPC_SHOW_DIALOG = 61;
+constexpr uint8_t RPC_DIALOG_RESPONSE = 62;
 constexpr uint8_t RPC_SET_SPAWN_INFO = 68;
+constexpr uint8_t RPC_PUT_PLAYER_IN_VEHICLE = 70;
 constexpr uint8_t RPC_CLIENT_MESSAGE = 93;
 constexpr uint8_t RPC_SET_WORLD_TIME = 94;
 constexpr uint8_t RPC_CHAT = 101;
@@ -61,6 +66,8 @@ constexpr uint8_t RPC_SERVER_QUIT = 138;
 constexpr uint8_t RPC_INIT_GAME = 139;
 constexpr uint8_t RPC_SET_WEATHER = 152;
 constexpr uint8_t RPC_SET_PLAYER_SKIN = 153;
+constexpr uint8_t RPC_EXIT_VEHICLE = 154;
+constexpr uint8_t RPC_SET_VEHICLE_POS = 159;
 constexpr uint8_t RPC_WORLD_PLAYER_REMOVE = 163;
 constexpr uint8_t RPC_WORLD_VEHICLE_ADD = 164;
 constexpr uint8_t RPC_WORLD_VEHICLE_REMOVE = 165;
@@ -535,6 +542,9 @@ void RakNetClient::handleInternalMessage(const uint8_t *data, size_t bitLen, uin
         handleRpc(rpcId, rpcData.data(), rpcBitLen, nowMs);
         return;
     }
+    case ID_VEHICLE_SYNC:
+        handleVehicleSync(data, bitLen, nowMs);
+        return;
     case ID_PLAYER_SYNC:
         handleFootSync(data, bitLen, nowMs);
         return;
@@ -757,6 +767,59 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
         }
         return;
     }
+    case RPC_ENTER_VEHICLE: {
+        uint16_t pid = 0, vid = 0;
+        uint8_t passenger = 0;
+        if (bs.read(pid) && bs.read(vid) && bs.read(passenger)) {
+            auto &p = players_[pid];
+            p.id = pid;
+            p.vehicleId = vid;
+            p.seatId = passenger;
+            if (cb_.onRemoteEnterVehicle) cb_.onRemoteEnterVehicle(pid, vid, passenger);
+        }
+        return;
+    }
+    case RPC_EXIT_VEHICLE: {
+        uint16_t pid = 0, vid = 0;
+        if (bs.read(pid) && bs.read(vid)) {
+            auto it = players_.find(pid);
+            if (it != players_.end()) {
+                it->second.vehicleId = 0;
+                it->second.seatId = 0;
+            }
+            if (cb_.onRemoteExitVehicle) cb_.onRemoteExitVehicle(pid, vid);
+        }
+        return;
+    }
+    case RPC_PUT_PLAYER_IN_VEHICLE: {
+        uint16_t vid = 0;
+        uint8_t seat = 0;
+        if (bs.read(vid) && bs.read(seat)) {
+            if (cb_.onPutLocalInVehicle) cb_.onPutLocalInVehicle(vid, seat);
+        }
+        return;
+    }
+    case RPC_SET_VEHICLE_POS: {
+        uint16_t vid = 0;
+        float x = 0, y = 0, z = 0;
+        if (bs.read(vid) && bs.read(x) && bs.read(y) && bs.read(z)) {
+            auto it = vehicles_.find(vid);
+            if (it != vehicles_.end()) {
+                it->second.pos[0] = x; it->second.pos[1] = y; it->second.pos[2] = z;
+                if (cb_.onVehicleStreamIn) cb_.onVehicleStreamIn(it->second);
+            }
+        }
+        return;
+    }
+    case RPC_SHOW_DIALOG: {
+        DialogInfo dlg;
+        if (bs.read(dlg.id) && bs.read(dlg.style) &&
+            bs.readDynStr8(dlg.title) && bs.readDynStr8(dlg.button1) &&
+            bs.readDynStr8(dlg.button2) && bs.readCompressedStr(dlg.body)) {
+            if (cb_.onShowDialog) cb_.onShowDialog(dlg);
+        }
+        return;
+    }
     default:
         return;
     }
@@ -790,6 +853,8 @@ void RakNetClient::handleFootSync(const uint8_t *data, size_t bitLen, uint32_t n
 
     auto &p = players_[pid];
     p.id = pid;
+    p.vehicleId = 0;
+    p.seatId = 0;
     p.pos[0] = px; p.pos[1] = py; p.pos[2] = pz;
     p.vel[0] = vx; p.vel[1] = vy; p.vel[2] = vz;
     // Extract Z heading from GTA quaternion (w, x, y, z)
@@ -804,6 +869,105 @@ void RakNetClient::handleFootSync(const uint8_t *data, size_t bitLen, uint32_t n
     p.lastSyncMs = nowMs;
 
     if (cb_.onPlayerSync) cb_.onPlayerSync(p);
+}
+
+void RakNetClient::handleVehicleSync(const uint8_t *data, size_t bitLen, uint32_t nowMs) {
+    BitStream bs(data, (bitLen + 7) >> 3);
+    bs.ignoreBytes(1);  // ID_VEHICLE_SYNC
+    uint16_t pid = 0, vid = 0, lr = 0, ud = 0, keys = 0;
+    if (!bs.read(pid) || !bs.read(vid) || !bs.read(lr) || !bs.read(ud) || !bs.read(keys)) return;
+
+    float qw = 1, qx = 0, qy = 0, qz = 0;
+    if (!bs.readNormQuat(qw, qx, qy, qz)) return;
+
+    float px = 0, py = 0, pz = 0;
+    if (!bs.read(px) || !bs.read(py) || !bs.read(pz)) return;
+
+    float vx = 0, vy = 0, vz = 0;
+    if (!bs.readCompressedVec3(vx, vy, vz)) return;
+
+    uint16_t vhp = 1000;
+    uint8_t haByte = 0, weap = 0;
+    bool siren = false, gear = false;
+    if (!bs.read(vhp) || !bs.read(haByte) || !bs.read(weap) || !bs.readBit(siren) || !bs.readBit(gear)) return;
+
+    float siny = 2.0f * (qw * qz + qx * qy);
+    float cosy = 1.0f - 2.0f * (qy * qy + qz * qz);
+    float angleDeg = std::atan2(siny, cosy) * (180.0f / 3.14159265f);
+
+    auto &p = players_[pid];
+    p.id = pid;
+    p.vehicleId = vid;
+    p.seatId = 0;
+    p.pos[0] = px; p.pos[1] = py; p.pos[2] = pz;
+    p.vel[0] = vx; p.vel[1] = vy; p.vel[2] = vz;
+    p.angle = angleDeg;
+    uint8_t hpNib = (haByte >> 4) & 0x0F;
+    uint8_t arNib = haByte & 0x0F;
+    p.health = hpNib == 0xF ? 100 : static_cast<uint8_t>(hpNib * 7);
+    p.armour = arNib == 0xF ? 100 : static_cast<uint8_t>(arNib * 7);
+    p.weapon = weap & 0x3F;
+    p.lastSyncMs = nowMs;
+
+    auto &v = vehicles_[vid];
+    v.id = vid;
+    v.pos[0] = px; v.pos[1] = py; v.pos[2] = pz;
+    v.quat[0] = qw; v.quat[1] = qx; v.quat[2] = qy; v.quat[3] = qz;
+    v.hasQuat = true;
+    v.angle = angleDeg;
+    v.vel[0] = vx; v.vel[1] = vy; v.vel[2] = vz;
+    v.health = static_cast<float>(vhp);
+    v.driverId = pid;
+    v.siren = siren ? 1 : 0;
+
+    if (cb_.onVehicleSync) cb_.onVehicleSync(p, v);
+}
+
+void RakNetClient::sendInCarSync(const InCarData &s) {
+    if (state_ < ConnState::Spawned || s.vehicleId == 0) return;
+    BitStream bs;
+    bs.write(ID_VEHICLE_SYNC);
+    bs.write(s.vehicleId);
+    bs.write(s.lrKey);
+    bs.write(s.udKey);
+    bs.write(s.keys);
+    bs.write(s.quat[0]); bs.write(s.quat[1]); bs.write(s.quat[2]); bs.write(s.quat[3]);
+    bs.write(s.pos[0]); bs.write(s.pos[1]); bs.write(s.pos[2]);
+    bs.write(s.vel[0]); bs.write(s.vel[1]); bs.write(s.vel[2]);
+    bs.write(s.vehicleHealth);
+    bs.write(s.playerHealth);
+    bs.write(s.playerArmour);
+    bs.write(s.weapon);
+    bs.write(s.siren);
+    bs.write(s.landingGear);
+    bs.write(s.trailerId);
+    bs.write(s.hydraThrust);
+    sendPacket(bs.data(), bs.bitsUsed(), REL_UNRELIABLE, 0);
+}
+
+void RakNetClient::sendEnterVehicle(uint16_t vehicleId, uint8_t passenger) {
+    if (state_ < ConnState::Spawned || vehicleId == 0) return;
+    BitStream bs;
+    bs.write(vehicleId);
+    bs.write(passenger);
+    sendRpc(RPC_ENTER_VEHICLE, bs.data(), bs.bitsUsed());
+}
+
+void RakNetClient::sendExitVehicle(uint16_t vehicleId) {
+    if (state_ < ConnState::Spawned || vehicleId == 0) return;
+    BitStream bs;
+    bs.write(vehicleId);
+    sendRpc(RPC_EXIT_VEHICLE, bs.data(), bs.bitsUsed());
+}
+
+void RakNetClient::sendDialogResponse(int16_t dialogId, uint8_t response, int16_t listItem, const std::string &inputText) {
+    if (state_ < ConnState::Joined) return;
+    BitStream bs;
+    bs.write(dialogId);
+    bs.write(response);
+    bs.write(listItem);
+    bs.writeDynStr8(inputText.substr(0, 128));
+    sendRpc(RPC_DIALOG_RESPONSE, bs.data(), bs.bitsUsed());
 }
 
 void RakNetClient::requestClass(uint16_t classId) {

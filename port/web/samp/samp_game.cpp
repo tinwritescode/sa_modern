@@ -1,4 +1,5 @@
 // Bridge between SA-MP / open.mp RakNet client (raknet_client.cpp) and sa_modern world entities.
+// Supports OnFootSync (207), InCarSync (200), Enter/Exit/PutInVehicle, ShowDialog (61/62), and 3D nametags.
 #include "samp_game.h"
 #include "raknet_client.h"
 
@@ -13,14 +14,19 @@
 #include "Control/carctrl.h"
 #include "Control/script.h"
 #include "FrontEnd/hud.h"
+#include "Maths/Quaternion.h"
 #include "ModelInfo/ModelInfo.h"
 #include "ModelInfo/VehicleModelInfo.h"
 #include "Peds/CivilianPed.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Peds/population.h"
+#include "Renderer/Sprite.h"
 #include "Renderer/Streaming.h"
 #include "Renderer/weather.h"
+#include "RwStuff/setup.h"
+#include "skeleton/skeleton.h"
+#include "Task/TaskCarAccessories.h"
 #include "Task/TaskPlayer.h"
 #include "Vehicles/Automobile.h"
 #include "Vehicles/Bike.h"
@@ -45,12 +51,14 @@
 namespace {
 
 constexpr float DEG_TO_RAD = 3.1415926535f / 180.0f;
-constexpr float RAD_TO_DEG = 180.0f / 3.1415926535f;
+constexpr float NAMETAG_MAX_DIST = 70.0f;
 
 struct RemotePedEntity {
     CCivilianPed *ped = nullptr;
     uint32_t modelId = 105;
     bool pendingSpawn = true;
+    uint16_t inVehicleId = 0;       // desired vehicle ID (0 = on foot)
+    uint16_t seatedVehicleId = 0;   // currently warped into this vehicle ID
     float targetPos[3] = {0, 0, 0};
     float targetAngle = 0.0f;
     float vel[3] = {0, 0, 0};
@@ -60,6 +68,8 @@ struct RemoteVehEntity {
     CVehicle *veh = nullptr;
     samp::RemoteVehicle info;
     bool pendingSpawn = true;
+    bool hasRemoteSync = false;
+    uint32_t lastSyncMs = 0;
 };
 
 struct PendingTeleport {
@@ -68,57 +78,103 @@ struct PendingTeleport {
     bool hasAngle = false;
 };
 
+struct PendingPutInVeh {
+    bool active = false;
+    uint16_t vehicleId = 0;
+    uint8_t seatId = 0;
+};
+
 samp::RakNetClient gClient;
 bool gInitialized = false;
 bool gWsOpened = false;
 uint32_t gLastSyncSentMs = 0;
 uint32_t gLastHudUpdateMs = 0;
+uint16_t gLocalVehicleId = 0;
 std::vector<std::vector<uint8_t>> gInbox;
 std::map<uint16_t, RemotePedEntity> gRemotePeds;
 std::map<uint16_t, RemoteVehEntity> gRemoteVehs;
 PendingTeleport gPendingTp;
+PendingPutInVeh gPendingPutVeh;
 
 EM_JS(void, js_mp_connect, (const char *wsUrlPtr), {
-    if (globalThis.__saMpConnect) {
-        globalThis.__saMpConnect(UTF8ToString(wsUrlPtr));
-    }
+    if (globalThis.__saMpConnect) globalThis.__saMpConnect(UTF8ToString(wsUrlPtr));
 });
 
 EM_JS(void, js_mp_send_raw, (const uint8_t *ptr, int len), {
-    if (globalThis.__saMpSendRaw) {
-        globalThis.__saMpSendRaw(ptr, len);
-    }
+    if (globalThis.__saMpSendRaw) globalThis.__saMpSendRaw(ptr, len);
 });
 
 EM_JS(void, js_mp_chat, (uint32_t rgba, const char *textPtr), {
-    if (globalThis.__saMpChat) {
-        globalThis.__saMpChat(rgba >>> 0, UTF8ToString(textPtr));
-    }
+    if (globalThis.__saMpChat) globalThis.__saMpChat(rgba >>> 0, UTF8ToString(textPtr));
 });
 
 EM_JS(void, js_mp_status, (const char *statusPtr, int playerId, int playerCount, int vehCount), {
-    if (globalThis.__saMpStatus) {
-        globalThis.__saMpStatus(UTF8ToString(statusPtr), playerId, playerCount, vehCount);
+    if (globalThis.__saMpStatus) globalThis.__saMpStatus(UTF8ToString(statusPtr), playerId, playerCount, vehCount);
+});
+
+EM_JS(void, js_mp_dialog, (int id, int style, const char *titlePtr, const char *btn1Ptr, const char *btn2Ptr, const char *bodyPtr), {
+    if (globalThis.__saMpDialog) {
+        globalThis.__saMpDialog(
+            id, style,
+            UTF8ToString(titlePtr),
+            UTF8ToString(btn1Ptr),
+            UTF8ToString(btn2Ptr),
+            UTF8ToString(bodyPtr)
+        );
     }
 });
 
+EM_JS(void, js_mp_nametags, (const char *jsonPtr), {
+    if (globalThis.__saMpNametags) globalThis.__saMpNametags(UTF8ToString(jsonPtr));
+});
+
+std::string JsonEscape(const std::string &s) {
+    std::string out;
+    out.reserve(s.size() + 4);
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back(static_cast<char>(c)); }
+        else if (c >= 0x20) out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
 uint32_t SafeRemotePedModel(uint32_t skin) {
-    // Model 0 (CJ) requires CPlayerPed clothes pipeline; map 0/74/out-of-range to Grove homie (105).
     if (skin == 0 || skin == 74 || skin > 299) return 105;
     if (!CModelInfo::GetModelInfo(static_cast<int>(skin))) return 105;
     return skin;
 }
 
+uint16_t FindServerVehicleId(CVehicle *veh) {
+    if (!veh) return 0;
+    for (const auto &kv : gRemoteVehs) {
+        if (kv.second.veh == veh) return kv.first;
+    }
+    return 0;
+}
+
 void DestroyRemotePed(RemotePedEntity &slot) {
     if (slot.ped) {
+        if (slot.ped->m_nPedFlags.bInVehicle && slot.ped->m_pMyVehicle) {
+            CTaskSimpleCarSetPedOut out(slot.ped->m_pMyVehicle, 0, false);
+            out.ProcessPed(slot.ped);
+        }
         CWorld::Remove(slot.ped);
         delete slot.ped;
         slot.ped = nullptr;
+        slot.seatedVehicleId = 0;
     }
 }
 
 void DestroyRemoteVeh(RemoteVehEntity &slot) {
     if (slot.veh) {
+        // Eject any remote ped seated in this vehicle before deleting it
+        for (auto &pkv : gRemotePeds) {
+            if (pkv.second.ped && pkv.second.ped->m_pMyVehicle == slot.veh) {
+                CTaskSimpleCarSetPedOut out(slot.veh, 0, false);
+                out.ProcessPed(pkv.second.ped);
+                pkv.second.seatedVehicleId = 0;
+            }
+        }
         CWorld::Remove(slot.veh);
         delete slot.veh;
         slot.veh = nullptr;
@@ -197,6 +253,96 @@ void TrySpawnRemoteVeh(RemoteVehEntity &slot) {
                  slot.info.id, model, slot.info.pos[0], slot.info.pos[1], slot.info.pos[2]);
 }
 
+void UpdateRemotePedVehicleSeat(RemotePedEntity &slot) {
+    if (!slot.ped) return;
+    if (slot.inVehicleId == slot.seatedVehicleId) return;
+
+    // Exit old vehicle first if currently seated
+    if (slot.seatedVehicleId != 0) {
+        if (slot.ped->m_nPedFlags.bInVehicle && slot.ped->m_pMyVehicle) {
+            CTaskSimpleCarSetPedOut out(slot.ped->m_pMyVehicle, 0, false);
+            out.ProcessPed(slot.ped);
+        }
+        slot.seatedVehicleId = 0;
+    }
+
+    // Warp into target server vehicle as driver
+    if (slot.inVehicleId != 0) {
+        auto vit = gRemoteVehs.find(slot.inVehicleId);
+        if (vit != gRemoteVehs.end() && vit->second.veh) {
+            CVehicle *veh = vit->second.veh;
+            if (veh->pDriver != slot.ped) {
+                CTaskSimpleCarSetPedInAsDriver task(veh, nullptr);
+                task.SetIsWarpingPedIntoCar();
+                task.ProcessPed(slot.ped);
+            }
+            slot.seatedVehicleId = slot.inVehicleId;
+        }
+    }
+}
+
+void UpdateNametags() {
+    if (RsGlobal.screenWidth <= 0 || RsGlobal.screenHeight <= 0) return;
+    const auto &players = gClient.players();
+    CVector camPos = TheCamera.GetPosition();
+
+    std::string json = "[";
+    bool first = true;
+    for (const auto &kv : gRemotePeds) {
+        uint16_t pid = kv.first;
+        const auto &slot = kv.second;
+        if (!slot.ped) continue;
+
+        CVector headPos = slot.ped->GetPosition();
+        bool inCar = (slot.seatedVehicleId != 0);
+        if (inCar) {
+            auto vit = gRemoteVehs.find(slot.seatedVehicleId);
+            if (vit != gRemoteVehs.end() && vit->second.veh) {
+                headPos = vit->second.veh->GetPosition();
+                headPos.z += 1.45f;
+            } else {
+                headPos.z += 1.35f;
+            }
+        } else {
+            headPos.z += 1.05f;
+        }
+
+        float dx = headPos.x - camPos.x, dy = headPos.y - camPos.y, dz = headPos.z - camPos.z;
+        float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist > NAMETAG_MAX_DIST || dist < 0.5f) continue;
+
+        RwV3d in = {headPos.x, headPos.y, headPos.z};
+        RwV3d screen = {0, 0, 0};
+        float sx = 0, sy = 0;
+        if (!CSprite::CalcScreenCoors(in, &screen, &sx, &sy, true, true)) continue;
+
+        float nx = screen.x / static_cast<float>(RsGlobal.screenWidth);
+        float ny = screen.y / static_cast<float>(RsGlobal.screenHeight);
+        if (nx < -0.1f || nx > 1.1f || ny < -0.1f || ny > 1.1f) continue;
+
+        std::string name = "Player";
+        uint32_t color = 0xFFFFFFFF;
+        int hp = 100, ar = 0;
+        auto pit = players.find(pid);
+        if (pit != players.end()) {
+            if (!pit->second.name.empty()) name = pit->second.name;
+            color = pit->second.color;
+            hp = pit->second.health;
+            ar = pit->second.armour;
+        }
+
+        char item[320];
+        std::snprintf(
+            item, sizeof(item),
+            "%s{\"id\":%u,\"name\":\"%s\",\"color\":%u,\"hp\":%d,\"ar\":%d,\"x\":%.4f,\"y\":%.4f,\"d\":%.1f,\"car\":%d}",
+            first ? "" : ",", pid, JsonEscape(name).c_str(), color, hp, ar, nx, ny, dist, inCar ? 1 : 0);
+        json += item;
+        first = false;
+    }
+    json += "]";
+    js_mp_nametags(json.c_str());
+}
+
 void SetupClientCallbacks() {
     samp::Callbacks cb;
     cb.sendRawDatagram = [](const uint8_t *data, size_t len) {
@@ -226,6 +372,7 @@ void SetupClientCallbacks() {
         auto &slot = gRemotePeds[p.id];
         DestroyRemotePed(slot);
         slot.modelId = SafeRemotePedModel(p.skin);
+        slot.inVehicleId = p.vehicleId;
         slot.targetPos[0] = p.pos[0];
         slot.targetPos[1] = p.pos[1];
         slot.targetPos[2] = p.pos[2];
@@ -243,26 +390,33 @@ void SetupClientCallbacks() {
         }
     };
     cb.onPlayerSync = [](const samp::RemotePlayer &p) {
-        auto it = gRemotePeds.find(p.id);
-        if (it == gRemotePeds.end()) {
-            auto &slot = gRemotePeds[p.id];
+        auto &slot = gRemotePeds[p.id];
+        if (!slot.ped && !slot.pendingSpawn) {
             slot.modelId = SafeRemotePedModel(p.skin);
             slot.pendingSpawn = true;
-            it = gRemotePeds.find(p.id);
         }
-        it->second.targetPos[0] = p.pos[0];
-        it->second.targetPos[1] = p.pos[1];
-        it->second.targetPos[2] = p.pos[2];
-        it->second.targetAngle = p.angle;
-        it->second.vel[0] = p.vel[0];
-        it->second.vel[1] = p.vel[1];
-        it->second.vel[2] = p.vel[2];
+        slot.inVehicleId = 0;
+        slot.targetPos[0] = p.pos[0];
+        slot.targetPos[1] = p.pos[1];
+        slot.targetPos[2] = p.pos[2];
+        slot.targetAngle = p.angle;
+        slot.vel[0] = p.vel[0];
+        slot.vel[1] = p.vel[1];
+        slot.vel[2] = p.vel[2];
     };
     cb.onVehicleStreamIn = [](const samp::RemoteVehicle &v) {
+        auto it = gRemoteVehs.find(v.id);
+        if (it != gRemoteVehs.end() && it->second.veh && it->second.info.modelId == v.modelId) {
+            it->second.info = v;
+            it->second.veh->SetPosition(v.pos[0], v.pos[1], v.pos[2]);
+            it->second.veh->SetOrientation(0.0f, 0.0f, v.angle * DEG_TO_RAD);
+            return;
+        }
         auto &slot = gRemoteVehs[v.id];
         DestroyRemoteVeh(slot);
         slot.info = v;
         slot.pendingSpawn = true;
+        slot.hasRemoteSync = false;
     };
     cb.onVehicleStreamOut = [](uint16_t vid) {
         auto it = gRemoteVehs.find(vid);
@@ -270,6 +424,51 @@ void SetupClientCallbacks() {
             DestroyRemoteVeh(it->second);
             gRemoteVehs.erase(it);
         }
+    };
+    cb.onRemoteEnterVehicle = [](uint16_t pid, uint16_t vid, uint8_t) {
+        auto it = gRemotePeds.find(pid);
+        if (it != gRemotePeds.end()) it->second.inVehicleId = vid;
+    };
+    cb.onRemoteExitVehicle = [](uint16_t pid, uint16_t) {
+        auto it = gRemotePeds.find(pid);
+        if (it != gRemotePeds.end()) it->second.inVehicleId = 0;
+    };
+    cb.onVehicleSync = [](const samp::RemotePlayer &driver, const samp::RemoteVehicle &v) {
+        auto &pslot = gRemotePeds[driver.id];
+        if (!pslot.ped && !pslot.pendingSpawn) {
+            pslot.modelId = SafeRemotePedModel(driver.skin);
+            pslot.pendingSpawn = true;
+        }
+        pslot.inVehicleId = v.id;
+        pslot.targetPos[0] = v.pos[0];
+        pslot.targetPos[1] = v.pos[1];
+        pslot.targetPos[2] = v.pos[2];
+        pslot.targetAngle = v.angle;
+
+        auto vit = gRemoteVehs.find(v.id);
+        if (vit != gRemoteVehs.end()) {
+            vit->second.info.pos[0] = v.pos[0];
+            vit->second.info.pos[1] = v.pos[1];
+            vit->second.info.pos[2] = v.pos[2];
+            std::memcpy(vit->second.info.quat, v.quat, sizeof(v.quat));
+            vit->second.info.hasQuat = v.hasQuat;
+            vit->second.info.angle = v.angle;
+            vit->second.info.vel[0] = v.vel[0];
+            vit->second.info.vel[1] = v.vel[1];
+            vit->second.info.vel[2] = v.vel[2];
+            vit->second.info.health = v.health;
+            vit->second.info.driverId = driver.id;
+            vit->second.hasRemoteSync = true;
+            vit->second.lastSyncMs = static_cast<uint32_t>(emscripten_get_now());
+        }
+    };
+    cb.onPutLocalInVehicle = [](uint16_t vid, uint8_t seat) {
+        gPendingPutVeh = {true, vid, seat};
+    };
+    cb.onShowDialog = [](const samp::DialogInfo &dlg) {
+        std::fprintf(stderr, "[samp_mp] show dialog id=%d style=%u title=%s\n",
+                     dlg.id, dlg.style, dlg.title.c_str());
+        js_mp_dialog(dlg.id, dlg.style, dlg.title.c_str(), dlg.button1.c_str(), dlg.button2.c_str(), dlg.body.c_str());
     };
     gClient.setCallbacks(std::move(cb));
 }
@@ -284,7 +483,6 @@ bool SampWebIsEnabled() {
 void SampWebInitPlayer() {
     if (!SampWebIsEnabled()) return;
 
-    // Create Player 0 (CJ) directly at Grove Street without starting main.scm story cutscenes
     if (!CStreaming::HasModelLoaded(0)) {
         CStreaming::RequestSpecialModel(0, "player", STRFLAG_DONTDELETE | STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
         CStreaming::LoadAllRequestedModels(true);
@@ -328,13 +526,11 @@ void SampWebInitPlayer() {
 void SampWebTick() {
     if (!gInitialized) return;
 
-    // Keep singleplayer ambient traffic/peds disabled while in multiplayer
     CCarCtrl::CarDensityMultiplier = 0.0f;
     CPopulation::PedDensityMultiplier = 0.0f;
 
     uint32_t nowMs = static_cast<uint32_t>(emscripten_get_now());
 
-    // Drain incoming WebSocket datagrams into RakNet client
     if (!gInbox.empty()) {
         auto batch = std::move(gInbox);
         gInbox.clear();
@@ -361,55 +557,135 @@ void SampWebTick() {
                      gPendingTp.x, gPendingTp.y, gPendingTp.z);
     }
 
-    // Spawn/interpolate remote players
+    // Apply server PutPlayerInVehicle once the target vehicle is streamed & spawned
+    if (player && gPendingPutVeh.active) {
+        auto vit = gRemoteVehs.find(gPendingPutVeh.vehicleId);
+        if (vit != gRemoteVehs.end() && vit->second.veh) {
+            gPendingPutVeh.active = false;
+            CVehicle *veh = vit->second.veh;
+            if (player->m_nPedFlags.bInVehicle && player->m_pMyVehicle) {
+                CTaskSimpleCarSetPedOut out(player->m_pMyVehicle, 0, false);
+                out.ProcessPed(player);
+            }
+            CTaskSimpleCarSetPedInAsDriver task(veh, nullptr);
+            task.SetIsWarpingPedIntoCar();
+            task.ProcessPed(player);
+            gLocalVehicleId = gPendingPutVeh.vehicleId;
+            gClient.sendEnterVehicle(gLocalVehicleId, 0);
+            std::fprintf(stderr, "[samp_mp] warped local player into vehicle id=%u\n", gLocalVehicleId);
+        }
+    }
+
+    // Spawn & interpolate streamed server vehicles
+    for (auto &kv : gRemoteVehs) {
+        auto &slot = kv.second;
+        if (slot.pendingSpawn) {
+            TrySpawnRemoteVeh(slot);
+        } else if (slot.veh && slot.hasRemoteSync && kv.first != gLocalVehicleId) {
+            // Only apply remote driver sync if local player isn't driving this vehicle
+            if (nowMs - slot.lastSyncMs < 2000) {
+                CVector cur = slot.veh->GetPosition();
+                CVector tgt(slot.info.pos[0], slot.info.pos[1], slot.info.pos[2]);
+                float dx = tgt.x - cur.x, dy = tgt.y - cur.y, dz = tgt.z - cur.z;
+                float distSq = dx * dx + dy * dy + dz * dz;
+                CVector nextPos = distSq > 25.0f ? tgt : CVector(cur.x + dx * 0.45f, cur.y + dy * 0.45f, cur.z + dz * 0.45f);
+                if (slot.info.hasQuat) {
+                    CQuaternion q(slot.info.quat[1], slot.info.quat[2], slot.info.quat[3], slot.info.quat[0]);
+                    slot.veh->GetMatrix().SetRotate(q);
+                    slot.veh->GetMatrix().SetTranslateOnly(nextPos);
+                    slot.veh->UpdateRwMatrix();
+                    slot.veh->UpdateRwFrame();
+                } else {
+                    slot.veh->SetPosition(nextPos);
+                    slot.veh->SetOrientation(0.0f, 0.0f, slot.info.angle * DEG_TO_RAD);
+                }
+                slot.veh->SetMoveSpeed(CVector(slot.info.vel[0], slot.info.vel[1], slot.info.vel[2]));
+                slot.veh->m_nHealth = slot.info.health;
+            }
+        }
+    }
+
+    // Spawn, seat, and interpolate remote players
     for (auto &kv : gRemotePeds) {
         auto &slot = kv.second;
         if (slot.pendingSpawn) {
             TrySpawnRemotePed(slot);
         } else if (slot.ped) {
-            CVector cur = slot.ped->GetPosition();
-            CVector tgt(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
-            float dx = tgt.x - cur.x, dy = tgt.y - cur.y, dz = tgt.z - cur.z;
-            float distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq > 25.0f) {
-                slot.ped->SetPosition(tgt);
-            } else if (distSq > 0.0004f) {
-                slot.ped->SetPosition(cur.x + dx * 0.35f, cur.y + dy * 0.35f, cur.z + dz * 0.35f);
+            UpdateRemotePedVehicleSeat(slot);
+            if (slot.seatedVehicleId == 0) {
+                CVector cur = slot.ped->GetPosition();
+                CVector tgt(slot.targetPos[0], slot.targetPos[1], slot.targetPos[2]);
+                float dx = tgt.x - cur.x, dy = tgt.y - cur.y, dz = tgt.z - cur.z;
+                float distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq > 25.0f) {
+                    slot.ped->SetPosition(tgt);
+                } else if (distSq > 0.0004f) {
+                    slot.ped->SetPosition(cur.x + dx * 0.35f, cur.y + dy * 0.35f, cur.z + dz * 0.35f);
+                }
+                float rad = slot.targetAngle * DEG_TO_RAD;
+                slot.ped->SetHeading(rad);
+                slot.ped->m_fCurrentHeading = rad;
+                slot.ped->m_fDesiredHeading = rad;
+                slot.ped->SetMoveSpeed(CVector(slot.vel[0], slot.vel[1], slot.vel[2]));
             }
-            float rad = slot.targetAngle * DEG_TO_RAD;
-            slot.ped->SetHeading(rad);
-            slot.ped->m_fCurrentHeading = rad;
-            slot.ped->m_fDesiredHeading = rad;
-            slot.ped->SetMoveSpeed(CVector(slot.vel[0], slot.vel[1], slot.vel[2]));
         }
     }
 
-    // Spawn streamed-in server vehicles
-    for (auto &kv : gRemoteVehs) {
-        if (kv.second.pendingSpawn) {
-            TrySpawnRemoteVeh(kv.second);
+    // Detect local player entering/exiting a server vehicle & send OnFoot (207) or InCar (200) sync at 25 Hz
+    if (player && gClient.state() == samp::ConnState::Spawned) {
+        uint16_t curVehId = 0;
+        if (player->m_nPedFlags.bInVehicle && player->m_pMyVehicle) {
+            curVehId = FindServerVehicleId(player->m_pMyVehicle);
+        }
+        if (curVehId != gLocalVehicleId) {
+            if (gLocalVehicleId != 0) gClient.sendExitVehicle(gLocalVehicleId);
+            if (curVehId != 0) gClient.sendEnterVehicle(curVehId, 0);
+            gLocalVehicleId = curVehId;
+        }
+
+        if (nowMs - gLastSyncSentMs >= 40) {
+            gLastSyncSentMs = nowMs;
+            uint8_t hp = static_cast<uint8_t>(player->m_nHealth < 0 ? 0 : (player->m_nHealth > 100 ? 100 : player->m_nHealth));
+            uint8_t ar = static_cast<uint8_t>(player->m_nArmour < 0 ? 0 : (player->m_nArmour > 100 ? 100 : player->m_nArmour));
+
+            if (gLocalVehicleId != 0 && player->m_nPedFlags.bInVehicle && player->m_pMyVehicle) {
+                CVehicle *veh = player->m_pMyVehicle;
+                samp::InCarData ic;
+                ic.vehicleId = gLocalVehicleId;
+                CVector pos = veh->GetPosition();
+                CVector vel = veh->GetMoveSpeed();
+                ic.pos[0] = pos.x; ic.pos[1] = pos.y; ic.pos[2] = pos.z;
+                ic.vel[0] = vel.x; ic.vel[1] = vel.y; ic.vel[2] = vel.z;
+                RwMatrix rwMat;
+                veh->GetMatrix().UpdateRwMatrix(&rwMat);
+                CQuaternion q;
+                q.Set(rwMat);
+                ic.quat[0] = q.w; ic.quat[1] = q.x; ic.quat[2] = q.y; ic.quat[3] = q.z;
+                ic.vehicleHealth = veh->m_nHealth;
+                ic.playerHealth = hp;
+                ic.playerArmour = ar;
+                gClient.sendInCarSync(ic);
+            } else {
+                samp::OnFootData s;
+                CVector pos = player->GetPosition();
+                CVector vel = player->GetMoveSpeed();
+                s.pos[0] = pos.x; s.pos[1] = pos.y; s.pos[2] = pos.z;
+                s.vel[0] = vel.x; s.vel[1] = vel.y; s.vel[2] = vel.z;
+                float halfYaw = player->m_fCurrentHeading * 0.5f;
+                s.quat[0] = std::cos(halfYaw);
+                s.quat[1] = 0.0f;
+                s.quat[2] = 0.0f;
+                s.quat[3] = std::sin(halfYaw);
+                s.health = hp;
+                s.armour = ar;
+                gClient.sendOnFootSync(s);
+            }
         }
     }
 
-    // Send local player OnFootSync at 25 Hz
-    if (player && gClient.state() == samp::ConnState::Spawned && nowMs - gLastSyncSentMs >= 40) {
-        gLastSyncSentMs = nowMs;
-        samp::OnFootData s;
-        CVector pos = player->GetPosition();
-        CVector vel = player->GetMoveSpeed();
-        s.pos[0] = pos.x; s.pos[1] = pos.y; s.pos[2] = pos.z;
-        s.vel[0] = vel.x; s.vel[1] = vel.y; s.vel[2] = vel.z;
-        float halfYaw = player->m_fCurrentHeading * 0.5f;
-        s.quat[0] = std::cos(halfYaw);
-        s.quat[1] = 0.0f;
-        s.quat[2] = 0.0f;
-        s.quat[3] = std::sin(halfYaw);
-        s.health = static_cast<uint8_t>(player->m_nHealth < 0 ? 0 : (player->m_nHealth > 100 ? 100 : player->m_nHealth));
-        s.armour = static_cast<uint8_t>(player->m_nArmour < 0 ? 0 : (player->m_nArmour > 100 ? 100 : player->m_nArmour));
-        gClient.sendOnFootSync(s);
-    }
+    // Project 3D nametags onto screen every frame
+    UpdateNametags();
 
-    // Refresh HUD counters periodically
     if (nowMs - gLastHudUpdateMs >= 1000 && gClient.state() >= samp::ConnState::Connected) {
         gLastHudUpdateMs = nowMs;
         js_mp_status(gClient.state() == samp::ConnState::Spawned ? "Spawned in world" : "Connected",
@@ -443,6 +719,11 @@ EMSCRIPTEN_KEEPALIVE void SampWebOnWsClose() {
 EMSCRIPTEN_KEEPALIVE void SampWebSendChat(const char *msg) {
     if (!msg || !msg[0]) return;
     gClient.sendChat(msg);
+}
+
+EMSCRIPTEN_KEEPALIVE void SampWebDialogResponse(int dialogId, int response, int listItem, const char *inputText) {
+    gClient.sendDialogResponse(static_cast<int16_t>(dialogId), static_cast<uint8_t>(response),
+                               static_cast<int16_t>(listItem), inputText ? inputText : "");
 }
 
 }  // extern "C"

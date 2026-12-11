@@ -37,12 +37,41 @@ struct OnFootData {
     uint16_t animFlags = 0;
 };
 
+struct InCarData {
+    uint16_t vehicleId = 0;
+    uint16_t lrKey = 0;
+    uint16_t udKey = 0;
+    uint16_t keys = 0;
+    float quat[4] = {1, 0, 0, 0};  // w, x, y, z
+    float pos[3] = {0, 0, 0};
+    float vel[3] = {0, 0, 0};
+    float vehicleHealth = 1000.0f;
+    uint8_t playerHealth = 100;
+    uint8_t playerArmour = 0;
+    uint8_t weapon = 0;
+    uint8_t siren = 0;
+    uint8_t landingGear = 0;
+    uint16_t trailerId = 0;
+    uint32_t hydraThrust = 0;
+};
+
+struct DialogInfo {
+    int16_t id = -1;
+    uint8_t style = 0;  // 0=MSGBOX, 1=INPUT, 2=LIST, 3=PASSWORD, 4=TABLIST, 5=TABLIST_HEADERS
+    std::string title;
+    std::string button1;
+    std::string button2;
+    std::string body;
+};
+
 struct RemotePlayer {
     uint16_t id = 0;
     std::string name;
     uint32_t color = 0xFFFFFFFF;
     uint32_t skin = 0;
     bool streamedIn = false;
+    uint16_t vehicleId = 0;
+    uint8_t seatId = 0;
     float pos[3] = {0, 0, 0};
     float angle = 0.0f;
     float vel[3] = {0, 0, 0};
@@ -56,10 +85,15 @@ struct RemoteVehicle {
     uint16_t id = 0;
     uint32_t modelId = 411;
     float pos[3] = {0, 0, 0};
+    float quat[4] = {1, 0, 0, 0};
+    bool hasQuat = false;
     float angle = 0.0f;
+    float vel[3] = {0, 0, 0};
     uint8_t color1 = 0;
     uint8_t color2 = 0;
     float health = 1000.0f;
+    uint16_t driverId = 0xFFFF;
+    uint8_t siren = 0;
 };
 
 struct SpawnInfo {
@@ -83,6 +117,11 @@ struct Callbacks {
     std::function<void(const RemotePlayer &p)> onPlayerSync;
     std::function<void(const RemoteVehicle &v)> onVehicleStreamIn;
     std::function<void(uint16_t vehicleId)> onVehicleStreamOut;
+    std::function<void(const RemotePlayer &driver, const RemoteVehicle &v)> onVehicleSync;
+    std::function<void(uint16_t playerId, uint16_t vehicleId, uint8_t passenger)> onRemoteEnterVehicle;
+    std::function<void(uint16_t playerId, uint16_t vehicleId)> onRemoteExitVehicle;
+    std::function<void(uint16_t vehicleId, uint8_t seatId)> onPutLocalInVehicle;
+    std::function<void(const DialogInfo &dlg)> onShowDialog;
 };
 
 // Pure crypto helpers exposed for unit testing.
@@ -104,6 +143,10 @@ public:
 
     // Gameplay outbound APIs (active once state() >= ConnState::Spawned).
     void sendOnFootSync(const OnFootData &sync);
+    void sendInCarSync(const InCarData &sync);
+    void sendEnterVehicle(uint16_t vehicleId, uint8_t passenger = 0);
+    void sendExitVehicle(uint16_t vehicleId);
+    void sendDialogResponse(int16_t dialogId, uint8_t response, int16_t listItem, const std::string &inputText);
     void sendChat(const std::string &text);
     void sendCommand(const std::string &cmd);
     void requestClass(uint16_t classId);
@@ -133,6 +176,7 @@ private:
     void handleInternalMessage(const uint8_t *data, size_t bitLen, uint32_t nowMs);
     void handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, uint32_t nowMs);
     void handleFootSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
+    void handleVehicleSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
 
     Callbacks cb_;
     ConnState state_ = ConnState::Disconnected;
