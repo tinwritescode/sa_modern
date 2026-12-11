@@ -18,7 +18,11 @@
 #include <rwcore.h>
 #include <rwplcore.h>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#else
 #include <execinfo.h>
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -264,6 +268,10 @@ bool8 GetFramePacing();  // Frontend_PC.cpp's: settings.ini's FramePacing (#5588
 // that doesn't (a variable refresh, a compositor that draws when asked); otherwise the timer keeps it as before
 static void WaitForFrameLimit()
 {
+#if defined(__EMSCRIPTEN__)
+    // Browser requestAnimationFrame / emscripten_sleep(0) in PortWindowSwap paces frames naturally
+    return;
+#endif
     static unsigned long long next;
     int32 limit = FrameLimitInUse();
     int shown = PortRenderWaitForPresent(GetFramePacing(), limit);
@@ -1812,7 +1820,9 @@ static __attribute__((noinline)) void CrashTestOnMainThread()
 
 static __attribute__((noinline)) void *CrashTestWorker(void *)
 {
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+    return NULL;
+#elif defined(__APPLE__)
     pthread_setname_np("CrashTest");
 #else
     pthread_setname_np(pthread_self(), "CrashTest");
@@ -1834,7 +1844,7 @@ static void CrashTest(const char *which)
         fprintf(stderr, "crash test: $GTASA_PORT_CRASH_TEST is main or worker, not \"%s\"\n", which);
 }
 
-#if !defined(__APPLE__)  // Mach-O has no __executable_start: macOS keeps libSystem's handler
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)  // Mach-O and wasm32 have no __executable_start
 // a hardened toolchain's stack protector names the function whose frame was overrun, which glibc's doesn't
 extern "C" char __executable_start;
 extern "C" void __stack_chk_fail(void)
@@ -2101,6 +2111,10 @@ int main(int argc, char **argv)
             }
             }
             bWindowActive = TRUE;
+#if defined(__EMSCRIPTEN__)
+            if (gGameState != GS_PLAYING_GAME)
+                emscripten_sleep(0);
+#endif
         }
 
         bRWInitialised = FALSE;

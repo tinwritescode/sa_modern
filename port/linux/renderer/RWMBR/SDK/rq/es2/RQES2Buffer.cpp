@@ -131,12 +131,27 @@ void RQ_Command_rqVertexBufferUpdate(char *&qData)
     }
 }
 
+#if defined(__EMSCRIPTEN__)
+static GLuint webCpuVBO = 0;
+static GLuint webCpuIBO = 0;
+#endif
+
 void RQ_Command_rqVertexBufferCPU(char *&qData)
 {
     unsigned int size = RQ_PopFromQueue<unsigned int>(qData);
     const void *dataPtr = RQ_GetDataQueue(qData, size);
+#if defined(__EMSCRIPTEN__)
+    if (!webCpuVBO)
+        glGenBuffers(1, &webCpuVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, webCpuVBO);
+    glBufferData(GL_ARRAY_BUFFER, size, dataPtr, GL_STREAM_DRAW);
+    ES2VertexBuffer::curCPUBuffer = NULL;
+    ES2VertexBuffer::curCPUSize = 0;
+    invalidateActiveAttribs = true;
+#else
     ES2VertexBuffer::curCPUBuffer = dataPtr;
     ES2VertexBuffer::curCPUSize = size;
+#endif
 }
 
 void RQ_Command_rqVertexBufferDelete(char *&qData)
@@ -239,8 +254,17 @@ void RQ_Command_rqIndexBufferCPU(char *&qData)
 {
     unsigned int size = RQ_PopFromQueue<unsigned int>(qData);
     const void *dataPtr = RQ_GetDataQueue(qData, size);
+#if defined(__EMSCRIPTEN__)
+    if (!webCpuIBO)
+        glGenBuffers(1, &webCpuIBO);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, webCpuIBO);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, dataPtr, GL_STREAM_DRAW);
+    ES2IndexBuffer::curCPUBuffer = NULL;
+    ES2IndexBuffer::curCPUSize = 0;
+#else
     ES2IndexBuffer::curCPUBuffer = dataPtr;
     ES2IndexBuffer::curCPUSize = size;
+#endif
 }
 
 void RQ_Command_rqIndexBufferDelete(char *&qData)

@@ -79,6 +79,15 @@ void CAESmoothFadeThread::WaitForExit()
     WaitForSingleObject(m_Thread, INFINITE);
 }
 
+#if defined(__EMSCRIPTEN__)
+void CAESmoothFadeThread::StepWeb()
+{
+    if (!m_bInitialised || !m_bActive)
+        return;
+    Service();
+}
+#endif
+
 void CAESmoothFadeThread::CancelFade(IDirectSoundBuffer *oalSource)
 {
     if (m_bSmoothFadesDisabled)

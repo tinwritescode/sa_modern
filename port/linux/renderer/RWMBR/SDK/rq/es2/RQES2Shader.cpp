@@ -121,6 +121,9 @@ unsigned long long HashText(const char *text, unsigned long long hash)
 // on the render queue's thread, at the first program: whether the context has program binaries, and the folder
 bool BinariesOn()
 {
+#if defined(__EMSCRIPTEN__)
+    return false;
+#endif
     if (binariesChecked)
         return binariesOn;
     binariesChecked = true;

@@ -18,7 +18,11 @@
 // the context has 16-bit colour targets (GL ES 3.1's EXT_texture_norm16, desktop GL 3.3), and the swap always runs
 // the ramp's pass, with the ramp read at 16 bits and the output dithered. Without such targets, the pass alone (the
 // dither of the ramp's output). The row is taken at the swap, as a new video mode is.
+#if defined(__EMSCRIPTEN__)
+#include <GLES3/gl3.h>
+#else
 #include <GLES2/gl2.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -113,6 +117,13 @@ unsigned FormatSampleCounts(GetInternalformativFunc getInternalformativ, GLenum 
 // on the GL thread, once the back buffer's framebuffer is made: the counts its storage can have, for the menu
 void FindSampleCounts()
 {
+#if defined(__EMSCRIPTEN__)
+    // Avoid WebGL2 MSAA renderbuffer resolve quirks on Safari/mobile in the PoC
+    renderbufferStorageMultisample = NULL;
+    PortRendererSetSampleCounts(1);
+    highPrecisionSampleCounts = 1;
+    return;
+#endif
     renderbufferStorageMultisample =
         (RenderbufferStorageMultisampleFunc)PortWindowGLGetProcAddress("glRenderbufferStorageMultisample");
     GetInternalformativFunc getInternalformativ =
@@ -264,6 +275,12 @@ void SizeBackBuffer()
 // buffer is made again then)
 bool TakeSmoothGradients()
 {
+#if defined(__EMSCRIPTEN__)
+    // WebGL2 lacks 16-bit render targets; direct glBlitFramebuffer is faster and avoids glGetVertexAttrib*v queries.
+    smooth = false;
+    highPrecision = false;
+    return false;
+#endif
     bool wanted = PortRendererSmoothGradients() && blitFramebuffer;
     bool wantedHigh = wanted && highPrecisionSupported;
     bool changed = wantedHigh != highPrecision;
@@ -322,8 +339,12 @@ void PortRendererBindBackBuffer()
     if (!checkedBlit) {
         checkedBlit = true;
         const char *version = (const char *)glGetString(GL_VERSION);
+#if defined(__EMSCRIPTEN__)
+        blitFramebuffer = (BlitFramebufferFunc)glBlitFramebuffer;
+#else
         if (version && strncmp(version, "OpenGL ES 2", 11) != 0)
             blitFramebuffer = (BlitFramebufferFunc)PortWindowGLGetProcAddress("glBlitFramebuffer");
+#endif
         if (getenv("GTASA_PORT_TRACE"))
             fprintf(stderr, "renderer: %s, %s, %s\n", version ? version : "?", glGetString(GL_RENDERER),
                     blitFramebuffer ? "back buffer scaled to the window" : "no glBlitFramebuffer: unscaled");
@@ -611,6 +632,17 @@ void UpdateRampTable()
 // rectangle through the ramp and FXAA, or false if the ramp is the identity and FXAA off (the caller blits)
 bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum filter)
 {
+#if defined(__EMSCRIPTEN__)
+    // WebGL2 forbids glGetVertexAttrib*v state save/restore on client-side arrays;
+    // let OS_ScreenSwapBuffers use direct glBlitFramebuffer instead.
+    (void)source;
+    (void)x;
+    (void)y;
+    (void)width;
+    (void)height;
+    (void)filter;
+    return false;
+#endif
     GLint savedActive, savedTextures[2], savedProgram, savedBuffer;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &savedActive);
     glActiveTexture(GL_TEXTURE1);

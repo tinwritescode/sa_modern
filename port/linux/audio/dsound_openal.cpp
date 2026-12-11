@@ -139,6 +139,11 @@ static inline void SleepMs(int ms) { Sleep(ms); }
 static inline LONG __atomic_add_fetch(volatile LONG *value, LONG add, int) { return InterlockedExchangeAdd(value, add) + add; }
 static inline LONG __atomic_sub_fetch(volatile LONG *value, LONG sub, int) { return InterlockedExchangeAdd(value, -sub) - sub; }
 #endif
+#elif defined(__EMSCRIPTEN__)
+typedef int WatchThread;
+static inline void StartWatchThread(WatchThread *, void *(*)(void *), void *) {}
+static inline void JoinWatchThread(WatchThread) {}
+static inline void SleepMs(int ms) { (void)ms; }
 #else
 typedef pthread_t WatchThread;
 static inline void StartWatchThread(WatchThread *thread, void *(*function)(void *), void *argument)

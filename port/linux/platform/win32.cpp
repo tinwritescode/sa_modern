@@ -6,6 +6,10 @@
 
 #include "platform.h"
 #include "port_semaphore.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#include "../../web/web_fs.h"
+#endif
 
 #include <dirent.h>
 #include <algorithm>
@@ -79,8 +83,17 @@ struct Handle {
 
 struct FileHandle : Handle {
     int fd;
+#if defined(__EMSCRIPTEN__)
+    int webFileId;
+    uint64_t webPos;
+    uint64_t webSize;
+    explicit FileHandle(int fd) : Handle(HANDLE_FILE), fd(fd), webFileId(-1), webPos(0), webSize(0) {}
+    FileHandle(int webId, uint64_t webSz) : Handle(HANDLE_FILE), fd(-1), webFileId(webId), webPos(0), webSize(webSz) {}
+    ~FileHandle() { if (fd >= 0) close(fd); }
+#else
     explicit FileHandle(int fd) : Handle(HANDLE_FILE), fd(fd) {}
     ~FileHandle() { close(fd); }
+#endif
 };
 
 // A thread is a detached pthread, so its stack is freed when it ends, as Windows frees a thread's stack when it ends
@@ -379,6 +392,10 @@ void WINAPI GetLocalTime(LPSYSTEMTIME result)
 
 void WINAPI Sleep(DWORD milliseconds)
 {
+#if defined(__EMSCRIPTEN__)
+    emscripten_sleep(milliseconds);
+    return;
+#endif
     struct timespec wait = {(time_t)(milliseconds / 1000), (long)(milliseconds % 1000) * 1000000L};
     while (nanosleep(&wait, &wait) == -1 && errno == EINTR) {
     }
@@ -399,6 +416,14 @@ char *_strdate(char *buffer)
 
 HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES, DWORD disposition, DWORD, HANDLE)
 {
+#if defined(__EMSCRIPTEN__)
+    if (!(access & GENERIC_WRITE)) {
+        uint64_t webSize = 0;
+        int webId = WebFsLookup(name, &webSize);
+        if (webId >= 0)
+            return new FileHandle(webId, webSize);
+    }
+#endif
     int flags = (access & GENERIC_WRITE) ? ((access & GENERIC_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (disposition == CREATE_ALWAYS)
         flags |= O_CREAT | O_TRUNC;
@@ -422,6 +447,21 @@ BOOL WINAPI ReadFile(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVE
             *read = 0;
         return FALSE;
     }
+#if defined(__EMSCRIPTEN__)
+    if (handle->webFileId >= 0) {
+        int got = WebFsRead(handle->webFileId, handle->webPos, buffer, size);
+        if (got < 0) {
+            lastError = 31;
+            if (read)
+                *read = 0;
+            return FALSE;
+        }
+        handle->webPos += (uint64_t)got;
+        if (read)
+            *read = (DWORD)got;
+        return TRUE;
+    }
+#endif
     ssize_t done = ::read(handle->fd, buffer, size);
     if (done < 0)
         lastError = FromErrno(errno);
@@ -452,6 +492,21 @@ DWORD WINAPI SetFilePointer(HANDLE file, LONG distance, LONG *distanceHigh, DWOR
     if (!handle)
         return INVALID_FILE_SIZE;  // INVALID_SET_FILE_POINTER
     off_t offset = distanceHigh ? (off_t)(((long long)*distanceHigh << 32) | (DWORD)distance) : distance;
+#if defined(__EMSCRIPTEN__)
+    if (handle->webFileId >= 0) {
+        int64_t target = method == FILE_CURRENT ? (int64_t)handle->webPos + (int64_t)offset
+                       : method == FILE_END     ? (int64_t)handle->webSize + (int64_t)offset
+                                                : (int64_t)offset;
+        if (target < 0) {
+            lastError = 131;
+            return INVALID_FILE_SIZE;
+        }
+        handle->webPos = (uint64_t)target;
+        if (distanceHigh)
+            *distanceHigh = (LONG)(handle->webPos >> 32);
+        return (DWORD)(handle->webPos & 0xffffffffu);
+    }
+#endif
     int whence = method == FILE_CURRENT ? SEEK_CUR : method == FILE_END ? SEEK_END : SEEK_SET;
     off_t result = lseek(handle->fd, offset, whence);
     if (result < 0) {
@@ -468,6 +523,13 @@ DWORD WINAPI GetFileSize(HANDLE file, LPDWORD sizeHigh)
     FileHandle *handle = AsFile(file);
     if (!handle)
         return INVALID_FILE_SIZE;
+#if defined(__EMSCRIPTEN__)
+    if (handle->webFileId >= 0) {
+        if (sizeHigh)
+            *sizeHigh = (DWORD)(handle->webSize >> 32);
+        return (DWORD)(handle->webSize & 0xffffffffu);
+    }
+#endif
     struct stat info;
     if (fstat(handle->fd, &info) != 0) {
         lastError = FromErrno(errno);
@@ -516,6 +578,12 @@ static DWORD AttributesOf(const std::string &path)
 
 DWORD WINAPI GetFileAttributesA(LPCSTR name)
 {
+#if defined(__EMSCRIPTEN__)
+    if (WebFsLookup(name, NULL) >= 0)
+        return FILE_ATTRIBUTE_NORMAL;
+    if (WebFsIsDir(name))
+        return FILE_ATTRIBUTE_DIRECTORY;
+#endif
     DWORD attributes = AttributesOf(ResolvePath(name));
     if (attributes == INVALID_FILE_ATTRIBUTES)
         lastError = FromErrno(errno);
@@ -659,6 +727,18 @@ static void *ThreadMain(void *parameter)
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
                            LPDWORD id)
 {
+#if defined(__EMSCRIPTEN__)
+    // Single-threaded WASM PoC: return a harmless finished thread handle so audio threads don't fail startup
+    (void)start;
+    (void)parameter;
+    (void)flags;
+    ThreadHandle *thread = new ThreadHandle;
+    thread->finished = true;
+    thread->refs = 1;
+    if (id)
+        *id = (DWORD)(uintptr_t)thread;
+    return thread;
+#else
     ThreadHandle *thread = new ThreadHandle;
     thread->start = start;
     thread->parameter = parameter;
@@ -678,6 +758,7 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE
     if (id)
         *id = (DWORD)(uintptr_t)thread;
     return thread;
+#endif
 }
 
 DWORD WINAPI ResumeThread(HANDLE object)
@@ -883,6 +964,14 @@ static int TextClose(void *cookie)
 
 FILE *gtasa_fopen(const char *name, const char *mode)
 {
+#if defined(__EMSCRIPTEN__)
+    if (mode && !strchr(mode, 'w') && !strchr(mode, 'a') && !strchr(mode, '+')) {
+        uint64_t webSize = 0;
+        int webId = WebFsLookup(name, &webSize);
+        if (webId >= 0)
+            return WebFsOpenFile(webId, webSize, strchr(mode, 'b') == NULL ? 1 : 0);
+    }
+#endif
     FILE *file = fopen(ResolvePath(name).c_str(), mode);
     if (!file && getenv("GTASA_PORT_TRACE"))
         fprintf(stderr, "fopen: no %s (%s)\n", name, ResolvePath(name).c_str());

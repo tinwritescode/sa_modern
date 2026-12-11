@@ -65,6 +65,9 @@ public:
     void SetSmoothFadeLimit(int nSmoothFades) { m_nSmoothFades = nSmoothFades; }
     // libGTASA's DWARF declares this (AESmoothFadeThread.h:88); no libGTASA unit defines it
     uint64 GetTimeInMilliseconds();
+#if defined(__EMSCRIPTEN__)
+    void StepWeb();
+#endif
 
 private:
     void InitialiseRequestSlots();

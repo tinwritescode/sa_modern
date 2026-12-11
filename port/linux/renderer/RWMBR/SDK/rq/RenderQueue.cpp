@@ -83,8 +83,13 @@ static void TraceRate()
 }
 
 RenderQueue::RenderQueue()
+#if defined(__EMSCRIPTEN__)
+    : multiThread(false),
+      useMutex(false)
+#else
     : multiThread(true),
       useMutex(true)
+#endif
 {
     commandMutex = OS_MutexCreate("RenderCommand");
     // 512 KB of commands on low-spec devices, else 1 MB

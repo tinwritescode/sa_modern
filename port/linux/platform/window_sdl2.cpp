@@ -21,7 +21,10 @@
 #endif
 #include <pthread.h>
 
-#if !defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #include <dlfcn.h>
 #endif
 #include <errno.h>
@@ -355,7 +358,7 @@ void ReadTestPad()
     }
 }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 // The X server gone (#4427, edgeA): Xlib calls its I/O error handler when the connection to the X server breaks (the
 // server killed or crashed, the session ended, XWayland stopped with the compositor), and its default prints "X
 // connection to :0 broken" and calls exit(1). SDL (SDL 3 under sdl2-compat too) leaves that default in place, so the
@@ -745,6 +748,31 @@ bool TryGLPath(const char *title, int width, int height, bool fullScreen, const 
 // why it failed is kept for the message (lastError)
 bool StartGL(const char *title, int width, int height, bool fullScreen)
 {
+#if defined(__EMSCRIPTEN__)
+    (void)fullScreen;
+    SDL_GL_ResetAttributes();
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    window = SDL_CreateWindow(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height,
+                              SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    if (!window) {
+        lastError = std::string("SDL_CreateWindow: ") + SDL_GetError();
+        return false;
+    }
+    context = SDL_GL_CreateContext(window);
+    if (!context) {
+        lastError = std::string("SDL_GL_CreateContext: ") + SDL_GetError();
+        SDL_DestroyWindow(window);
+        window = NULL;
+        return false;
+    }
+    SDL_GL_MakeCurrent(window, context);
+    PortDiagnosticsSetGL(false, "WebGL2");
+    return true;
+#endif
     const char *driver = SDL_GetCurrentVideoDriver();
     std::string original = driver ? driver : "";
     const char *forced = SDL_GetHint(SDL_HINT_VIDEO_X11_FORCE_EGL);
@@ -900,6 +928,13 @@ void PortWindowSetVideoMode(const PortVideoMode &mode)
 {
     if (!window)
         return;
+#if defined(__EMSCRIPTEN__)
+    SDL_SetWindowSize(window, mode.width, mode.height);
+    windowFullScreen = false;
+    gameWidth = mode.width;
+    gameHeight = mode.height;
+    return;
+#endif
     bool fullScreen = mode.fullScreen && !getenv("GTASA_PORT_WINDOWED");
     if (!fullScreen) {
         if (windowFullScreen)
@@ -946,6 +981,14 @@ void PortWindowSetTitle(const char *title)
 // a pump at most every 100 ms (a few of the loading screens' frames at vsync), so it costs next to nothing
 void PortWindowKeepAlive(const char *where)
 {
+#if defined(__EMSCRIPTEN__)
+    if (PortNanoseconds() - lastPump < 50000000ull)
+        return;
+    SDL_PumpEvents();
+    NotePump(where);
+    emscripten_sleep(0);
+    return;
+#endif
     if (!pthread_equal(pthread_self(), eventThread) || PortNanoseconds() - lastPump < 100000000ull)
         return;
     SDL_PumpEvents();
@@ -1053,6 +1096,12 @@ static void UpdateRelativeMouse()
     if (relative == relativeMouse)
         return;
     relativeMouse = relative;
+#if defined(__EMSCRIPTEN__)
+    // Browsers require a direct user gesture for Pointer Lock; requesting it
+    // unconditionally during state transitions rejects on Chrome & Safari.
+    // shell.html requests pointer lock on canvas click instead.
+    return;
+#endif
     if (SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE) != 0)
         fprintf(stderr, "SDL_SetRelativeMouseMode: %s\n", SDL_GetError());
     // the cursor, freed, where the game last put it (the menu's centre, CMenuManager::Initialise's), if the window
@@ -1155,6 +1204,12 @@ void PortWindowSwap(bool vsync)
 {
     if (!context)
         return;
+#if defined(__EMSCRIPTEN__)
+    (void)vsync;
+    SDL_GL_SwapWindow(window);
+    emscripten_sleep(0);
+    return;
+#endif
     // on the thread whose context is current (the render queue's): the flip's rwRASTERFLIPWAITVSYNC, which PC's
     // psCameraShowRaster passes with the frame limiter on (D3D9's _rwD3D9RasterShowRaster resets the device with
     // D3DPRESENT_INTERVAL_ONE for it), and GTA_FIXES' in play at every frame limit (osw_linux.cpp's PlayFlipFlags: GL

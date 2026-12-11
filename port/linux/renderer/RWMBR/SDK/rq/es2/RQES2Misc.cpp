@@ -12,12 +12,14 @@ void RQ_Command_rqInit(char *&qData)
     glFrontFace(GL_CCW);
 
     const char *glVendor = (const char *)glGetString(GL_VENDOR);
-    rqVendor = strdup(glVendor);
+    rqVendor = strdup(glVendor ? glVendor : "WebGL");
 
     const char *glRenderer = (const char *)glGetString(GL_RENDERER);
-    rqRenderer = strdup(glRenderer);
+    rqRenderer = strdup(glRenderer ? glRenderer : "WebGL2");
 
     const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+    if (!extensions)
+        extensions = "";
 
     // PC: a desktop GPU's caps (docs/linux-port.md's Android differences, item 9): none of Android's Adreno 320,
     // Mali, slow-GPU or low-memory branches, and the 24-bit depth, packed depth-stencil and RGBA8 render targets that
@@ -29,7 +31,8 @@ void RQ_Command_rqInit(char *&qData)
     if (strstr(extensions, "GL_NV_depth_nonlinear"))
         RQCaps[RQC_NonLinearZ] = true;
 
-    if (strstr(extensions, "GL_EXT_texture_compression_dxt1") || strstr(extensions, "GL_EXT_texture_compression_s3tc"))
+    if (strstr(extensions, "GL_EXT_texture_compression_dxt1") || strstr(extensions, "GL_EXT_texture_compression_s3tc") ||
+        strstr(extensions, "WEBGL_compressed_texture_s3tc"))
         RQCaps[RQC_DXT] = true;
 
     if (strstr(extensions, "GL_AMD_compressed_ATC_texture"))

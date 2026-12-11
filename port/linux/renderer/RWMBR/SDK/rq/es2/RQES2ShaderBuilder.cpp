@@ -107,7 +107,7 @@ void BuildPixelSource(unsigned int flags)
         if ((flags & SHADERFLAG_VERTEXCOLOR) || (flags & SHADERFLAG_LIGHTING))
             PXL("fcolor = Out_Color;")
         else
-            PXL("fcolor = 0.0;")
+            PXL("fcolor = vec4(0.0);")
         if (flags & SHADERFLAG_ENVMAP)
             PXL("fcolor.xyz += texture2D(EnvMap, Out_Tex1).xyz * EnvMapCoefficient;");
     }

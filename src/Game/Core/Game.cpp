@@ -63,6 +63,9 @@
 #include "../Control/roadblocks.h"
 #include "../Control/script.h"
 #include "../Task/TaskAttack.h"
+#if defined(__EMSCRIPTEN__)
+#include "../../../port/web/samp/samp_game.h"
+#endif
 #include "../Control/setpieces.h"
 #include "../Effects/fx.h"
 #include "../Event/Events.h"
@@ -228,8 +231,17 @@ bool CGame::Initialise(const char *pDatFile)
 
     LoadingScreen("Loading the Game", "Start script", NULL);
 
-    CTheScripts::StartTestScript();
-    CTheScripts::Process();
+#if defined(__EMSCRIPTEN__)
+    if (SampWebIsEnabled())
+    {
+        SampWebInitPlayer();
+    }
+    else
+#endif
+    {
+        CTheScripts::StartTestScript();
+        CTheScripts::Process();
+    }
 
     TheCamera.Process();
 
@@ -574,7 +586,12 @@ void CGame::Process()
 
         CWeather::Update();
 
-        CTheScripts::Process();
+#if defined(__EMSCRIPTEN__)
+        if (SampWebIsEnabled())
+            SampWebTick();
+        else
+#endif
+            CTheScripts::Process();
 
         CCollision::Update();
 

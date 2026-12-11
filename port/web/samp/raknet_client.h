@@ -1,0 +1,158 @@
+// Minimal SA-MP 0.3.7 / open.mp RakNet 3.62 client over abstract datagram transport
+// (used with WebSocket <-> UDP relay in browser and direct UDP in native self-tests).
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace samp {
+
+enum class ConnState {
+    Disconnected,
+    RequestingCookie,
+    RequestingOpen,
+    RequestingConnection,
+    Connected,
+    Joined,
+    Spawned,
+};
+
+struct OnFootData {
+    uint16_t lrKey = 0;
+    uint16_t udKey = 0;
+    uint16_t keys = 0;
+    float pos[3] = {0, 0, 0};
+    float quat[4] = {1, 0, 0, 0};  // w, x, y, z
+    uint8_t health = 100;
+    uint8_t armour = 0;
+    uint8_t weapon = 0;
+    uint8_t specialAction = 0;
+    float vel[3] = {0, 0, 0};
+    float surfOffset[3] = {0, 0, 0};
+    uint16_t surfId = 0;
+    uint16_t animId = 0;
+    uint16_t animFlags = 0;
+};
+
+struct RemotePlayer {
+    uint16_t id = 0;
+    std::string name;
+    uint32_t color = 0xFFFFFFFF;
+    uint32_t skin = 0;
+    bool streamedIn = false;
+    float pos[3] = {0, 0, 0};
+    float angle = 0.0f;
+    float vel[3] = {0, 0, 0};
+    uint8_t health = 100;
+    uint8_t armour = 0;
+    uint8_t weapon = 0;
+    uint32_t lastSyncMs = 0;
+};
+
+struct RemoteVehicle {
+    uint16_t id = 0;
+    uint32_t modelId = 411;
+    float pos[3] = {0, 0, 0};
+    float angle = 0.0f;
+    uint8_t color1 = 0;
+    uint8_t color2 = 0;
+    float health = 1000.0f;
+};
+
+struct SpawnInfo {
+    bool valid = false;
+    uint8_t team = 0;
+    uint32_t skin = 0;
+    float pos[3] = {2495.0f, -1686.0f, 13.8f};
+    float angle = 0.0f;
+};
+
+struct Callbacks {
+    std::function<void(const uint8_t *data, size_t len)> sendRawDatagram;
+    std::function<void(uint32_t rgba, const std::string &text)> onChatMessage;
+    std::function<void(const std::string &status)> onStateChange;
+    std::function<void(float x, float y, float z, float angle, bool hasAngle)> onLocalTeleport;
+    std::function<void(uint32_t skin)> onLocalSkin;
+    std::function<void(uint8_t weather)> onWeather;
+    std::function<void(uint8_t hour, uint8_t minute)> onTime;
+    std::function<void(const RemotePlayer &p)> onPlayerStreamIn;
+    std::function<void(uint16_t playerId)> onPlayerStreamOut;
+    std::function<void(const RemotePlayer &p)> onPlayerSync;
+    std::function<void(const RemoteVehicle &v)> onVehicleStreamIn;
+    std::function<void(uint16_t vehicleId)> onVehicleStreamOut;
+};
+
+// Pure crypto helpers exposed for unit testing.
+bool EncryptSampDatagram(const uint8_t *src, size_t len, uint16_t serverPort, uint8_t *out);
+bool GenerateSampAuthResponse(const char *challenge, size_t len, char out[41]);
+
+class RakNetClient {
+public:
+    void setCallbacks(Callbacks cb) { cb_ = std::move(cb); }
+
+    void connect(const std::string &nickname, uint16_t serverPort, const std::string &password = "");
+    void disconnect();
+
+    // Feed one raw incoming UDP datagram received from WebSocket relay (or UDP socket).
+    void onRawDatagram(const uint8_t *data, size_t len, uint32_t nowMs);
+
+    // Periodic tick (handles handshake retries, ACKs, keepalive pings).
+    void tick(uint32_t nowMs);
+
+    // Gameplay outbound APIs (active once state() >= ConnState::Spawned).
+    void sendOnFootSync(const OnFootData &sync);
+    void sendChat(const std::string &text);
+    void sendCommand(const std::string &cmd);
+    void requestClass(uint16_t classId);
+    void requestSpawn();
+    void sendSpawn();
+
+    ConnState state() const { return state_; }
+    uint16_t localPlayerId() const { return localPlayerId_; }
+    const std::string &nickname() const { return nickname_; }
+    const SpawnInfo &spawnInfo() const { return spawnInfo_; }
+    const std::map<uint16_t, RemotePlayer> &players() const { return players_; }
+    const std::map<uint16_t, RemoteVehicle> &vehicles() const { return vehicles_; }
+
+private:
+    struct SplitAssembly {
+        uint32_t count = 0;
+        uint32_t received = 0;
+        std::vector<std::vector<uint8_t>> chunks;
+    };
+
+    void setState(ConnState s, const char *label);
+    void sendEncrypted(const uint8_t *plain, size_t len);
+    void sendOpenConnRequest(uint16_t cookie);
+    void sendPacket(const uint8_t *payload, size_t bitLen, uint8_t reliability, uint8_t channel = 0);
+    void sendRpc(uint8_t rpcId, const uint8_t *payload, size_t bitLen);
+    void flushAcks();
+    void handleInternalMessage(const uint8_t *data, size_t bitLen, uint32_t nowMs);
+    void handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, uint32_t nowMs);
+    void handleFootSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
+
+    Callbacks cb_;
+    ConnState state_ = ConnState::Disconnected;
+    std::string nickname_ = "WebPlayer";
+    std::string password_;
+    uint16_t serverPort_ = 7777;
+    uint16_t cookie_ = 0;
+    uint16_t localPlayerId_ = 0;
+    uint32_t challenge_ = 0;
+    uint16_t nextMsgNum_ = 0;
+    uint16_t nextOrderIdx_[32] = {};
+    uint32_t lastHandshakeMs_ = 0;
+    uint32_t lastPingMs_ = 0;
+    uint32_t lastAckFlushMs_ = 0;
+    bool spawnRequested_ = false;
+    SpawnInfo spawnInfo_;
+    std::vector<uint16_t> pendingAcks_;
+    std::map<uint16_t, SplitAssembly> splitPackets_;
+    std::map<uint16_t, RemotePlayer> players_;
+    std::map<uint16_t, RemoteVehicle> vehicles_;
+};
+
+}  // namespace samp

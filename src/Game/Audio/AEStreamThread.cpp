@@ -79,6 +79,17 @@ void CAEStreamThread::WaitForExit()
     WaitForSingleObject(m_thread, INFINITE);
 }
 
+#if defined(__EMSCRIPTEN__)
+void CAEStreamThread::StepWeb()
+{
+    if (!m_bInitialised || !m_bActive)
+        return;
+    Service();
+    if (m_pStreamingChannel)
+        m_pStreamingChannel->Service();
+}
+#endif
+
 // Android's Check is inlined here without its mutex, and the foreground flags it declares are used: the stream pauses
 // while the game is in the background, and plays again when it comes back
 DWORD WINAPI CAEStreamThread::MainLoop(void *pData)

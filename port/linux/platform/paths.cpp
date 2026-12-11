@@ -34,6 +34,9 @@
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
+#if defined(__EMSCRIPTEN__)
+#include "../../web/web_fs.h"
+#endif
 
 #include <map>
 #include <string>
@@ -118,8 +121,12 @@ std::string GamePath(const std::string &folder)
 
 bool IsGameFolder()
 {
+#if defined(__EMSCRIPTEN__)
+    return WebFsLookup("models/gta3.img", NULL) >= 0 && WebFsLookup("data/gta.dat", NULL) >= 0;
+#else
     return access(ResolvePath("models\\gta3.img").c_str(), R_OK) == 0 &&
            access(ResolvePath("data\\gta.dat").c_str(), R_OK) == 0;
+#endif
 }
 
 // the remembered data folder's file, in the user folder
@@ -273,6 +280,9 @@ std::string PortStartPath(const char *name)
 
 bool PortSelectDataDirectory(int *argc, char **argv)
 {
+#if defined(__EMSCRIPTEN__)
+    WebFsPopulateDirs();
+#endif
     // the starting folder, before the data folder is changed to (PortStartDirectory)
     PortStartDirectory();
     // the user folder first: a relative $GTASA_USER_DIR is the starting folder's

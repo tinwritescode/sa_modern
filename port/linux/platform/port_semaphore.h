@@ -6,7 +6,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <time.h>
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 #include <semaphore.h>
 #endif
 
@@ -15,7 +15,7 @@ class PortSemaphore
 public:
     explicit PortSemaphore(unsigned initial)
     {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
         pthread_mutex_init(&lock, NULL);
         pthread_cond_init(&posted, NULL);
         count = initial;
@@ -26,7 +26,7 @@ public:
 
     ~PortSemaphore()
     {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
         pthread_cond_destroy(&posted);
         pthread_mutex_destroy(&lock);
 #else
@@ -36,7 +36,7 @@ public:
 
     void Post()
     {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
         pthread_mutex_lock(&lock);
         count++;
         pthread_cond_signal(&posted);
@@ -48,7 +48,7 @@ public:
 
     void Wait()
     {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
         pthread_mutex_lock(&lock);
         while (count == 0)
             pthread_cond_wait(&posted, &lock);
@@ -71,7 +71,7 @@ public:
             until.tv_sec++;
             until.tv_nsec -= 1000000000L;
         }
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
         bool taken = false;
         pthread_mutex_lock(&lock);
         while (count == 0)
@@ -90,7 +90,7 @@ public:
 
     int Value()
     {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
         pthread_mutex_lock(&lock);
         int value = (int)count;
         pthread_mutex_unlock(&lock);
@@ -103,7 +103,7 @@ public:
     }
 
 private:
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
     pthread_mutex_t lock;
     pthread_cond_t posted;
     unsigned count;

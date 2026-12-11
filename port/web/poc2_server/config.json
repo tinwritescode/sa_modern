@@ -1,0 +1,23 @@
+{
+  "announce": false,
+  "enable_query": true,
+  "max_players": 32,
+  "name": "sa_modern Web PoC 2 (open.mp)",
+  "network": {
+    "port": 7777,
+    "allow_037_clients": true,
+    "use_lan_mode": false
+  },
+  "pawn": {
+    "main_scripts": ["poc2_gm 1"]
+  },
+  "rcon": {
+    "enable": false
+  },
+  "logging": {
+    "enable": true,
+    "log_chat": true,
+    "log_connection_messages": true,
+    "log_deaths": true
+  }
+}

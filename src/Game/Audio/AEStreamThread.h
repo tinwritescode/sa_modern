@@ -47,6 +47,9 @@ public:
     int GetActiveTrackID();
     int GetPlayingTrackID();
     bool IsUserTrack();
+#if defined(__EMSCRIPTEN__)
+    void StepWeb();
+#endif
 private:
     void Service();
     static DWORD WINAPI MainLoop(void *pData);

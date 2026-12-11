@@ -195,6 +195,10 @@ void CAEAudioHardware::Service()
     m_pBankLoader->UpdateVirtualChannels(&m_VirtualChannelSettings, m_VirtualChannelSoundLengths,
                                          m_VirtualChannelLoopTimes);
     m_pBankLoader->readAudioStreams();
+#if defined(__EMSCRIPTEN__)
+    m_streamThread.StepWeb();
+    AESmoothFadeThread.StepWeb();
+#endif
 }
 
 void CAEAudioHardware::PlaySound(Int16 ClientHandle, UInt16 Channel, UInt16 SoundID, UInt16 BankSlotID,
