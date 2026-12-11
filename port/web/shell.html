@@ -20,6 +20,16 @@
     #mpNametags {
       position: fixed; inset: 0; z-index: 15; pointer-events: none; overflow: hidden;
     }
+    #mpTextLabels {
+      position: fixed; inset: 0; z-index: 14; pointer-events: none; overflow: hidden;
+    }
+    .mp-3dlabel {
+      position: absolute; transform: translate(-50%, -50%); transform-origin: center center;
+      text-align: center; white-space: pre-wrap; max-width: 340px;
+      font: 700 12px/1.3 system-ui, -apple-system, sans-serif;
+      text-shadow: 0 1px 3px rgba(0,0,0,0.95), 0 0 2px #000;
+      padding: 2px 6px; border-radius: 4px; background: rgba(0,0,0,0.28);
+    }
     .mp-tag {
       position: absolute; transform: translate(-50%, -100%);
       display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -129,6 +139,7 @@
   <div id="stage">
     <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
   </div>
+  <div id="mpTextLabels"></div>
   <div id="mpNametags"></div>
   <div id="mpCefLayer"></div>
   <div id="mpChat">
@@ -174,10 +185,12 @@
     const mpDL = params.get('dl') || '';
     const mpCefWsUrl = params.get('cef') || '';
     const mpCefBase = (params.get('cefBase') || '/cef').replace(/\/+$/, '');
+    const mpArtworkProxy = params.get('artwork') || '/artwork';
 
     const canvas = document.getElementById('canvas');
     const hudStats = document.getElementById('hudStats');
     const mpStatusEl = document.getElementById('mpStatus');
+    const mpTextLabelsEl = document.getElementById('mpTextLabels');
     const mpNametagsEl = document.getElementById('mpNametags');
     const mpCefLayer = document.getElementById('mpCefLayer');
     const mpChatEl = document.getElementById('mpChat');
@@ -409,6 +422,75 @@
 
         mpNametagsEl.appendChild(el);
       }
+    };
+
+    // ---- 3D Text Labels (RPC 36 / 58) ----
+    const mpLabelStore = new Map(); // id -> { el, rgba, text }
+    globalThis.__saMpLabelSet = function (id, rgba, text) {
+      let rec = mpLabelStore.get(id);
+      if (!rec) {
+        const el = document.createElement('div');
+        el.className = 'mp-3dlabel';
+        el.style.display = 'none';
+        mpTextLabelsEl.appendChild(el);
+        rec = { el, rgba, text };
+        mpLabelStore.set(id, rec);
+      }
+      rec.rgba = rgba;
+      rec.text = text;
+      rec.el.innerHTML = '';
+      const r = (rgba >>> 24) & 255, g = (rgba >>> 16) & 255, b = (rgba >>> 8) & 255;
+      renderSampColorText(rec.el, text, `rgb(${r},${g},${b})`);
+    };
+    globalThis.__saMpLabelRemove = function (id) {
+      const rec = mpLabelStore.get(id);
+      if (rec) {
+        rec.el.remove();
+        mpLabelStore.delete(id);
+      }
+    };
+    globalThis.__saMpLabelsFrame = function (jsonStr) {
+      let list;
+      try { list = JSON.parse(jsonStr); } catch { return; }
+      const visible = new Set();
+      for (const item of list) {
+        const rec = mpLabelStore.get(item.id);
+        if (!rec) continue;
+        visible.add(item.id);
+        rec.el.style.display = 'block';
+        rec.el.style.left = (item.x * 100).toFixed(2) + '%';
+        rec.el.style.top = (item.y * 100).toFixed(2) + '%';
+        rec.el.style.transform = `translate(-50%, -50%) scale(${item.s || 1})`;
+      }
+      for (const [id, rec] of mpLabelStore.entries()) {
+        if (!visible.has(id) && rec.el.style.display !== 'none') {
+          rec.el.style.display = 'none';
+        }
+      }
+    };
+
+    // ---- SA-MP 0.3.DL Artwork HTTP Downloader (RPC 183 -> _SampWebOnArtworkData) ----
+    const artworkInFlight = new Set();
+    globalThis.__saMpFetchArtwork = function (fileType, checksum, rawUrl) {
+      const key = fileType + ':' + checksum;
+      if (artworkInFlight.has(key)) return;
+      artworkInFlight.add(key);
+      const fetchUrl = mpArtworkProxy + '?url=' + encodeURIComponent(rawUrl);
+      fetch(fetchUrl)
+        .then((res) => {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.arrayBuffer();
+        })
+        .then((buf) => {
+          const bytes = new Uint8Array(buf);
+          const ptr = Module._malloc(bytes.length);
+          Module.HEAPU8.set(bytes, ptr);
+          Module._SampWebOnArtworkData(fileType, checksum >>> 0, ptr, bytes.length);
+          Module._free(ptr);
+        })
+        .catch((err) => {
+          pushLog('[artwork] fetch failed crc=' + (checksum >>> 0).toString(16) + ': ' + err.message);
+        });
     };
 
     // ---- WebSocket <-> WASM RakNet bridge ----

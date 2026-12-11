@@ -5,20 +5,26 @@
 
 #include "Buildings/Building.h"
 #include "Clothes/clothes.h"
+#include "Collision/ColModel.h"
 #include "Collision/ColStore.h"
+#include "Collision/CollisionPlugin.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
 #include "Core/Dummy.h"
+#include "Core/FileLoader.h"
 #include "Core/Game.h"
 #include "Core/Pools.h"
 #include "Core/Timer.h"
 #include "Core/World.h"
 #include "Core/player.h"
 #include "Control/carctrl.h"
+#include "Control/pickups.h"
 #include "Control/script.h"
 #include "FrontEnd/hud.h"
 #include "Maths/Quaternion.h"
+#include "ModelInfo/AtomicModelInfo.h"
 #include "ModelInfo/ModelInfo.h"
+#include "ModelInfo/PedModelInfo.h"
 #include "ModelInfo/VehicleModelInfo.h"
 #include "Objects/CutsceneObject.h"
 #include "Objects/Object.h"
@@ -29,6 +35,7 @@
 #include "Renderer/Sprite.h"
 #include "Renderer/Streaming.h"
 #include "Renderer/weather.h"
+#include "RwStuff/TxdStore.h"
 #include "RwStuff/setup.h"
 #include "skeleton/skeleton.h"
 #include "Task/TaskCarAccessories.h"
@@ -95,19 +102,44 @@ struct WorldObjEntity {
     bool pendingSpawn = true;
 };
 
+struct WorldPickupEntity {
+    samp::WorldPickup info;
+    int32_t handle = -1;
+    bool pendingSpawn = true;
+    uint32_t lastTouchMs = 0;
+};
+
+struct CustomModelEntry {
+    samp::CustomModelDef def;
+    int32_t internalSlot = -1;
+    bool ready = false;
+    bool failed = false;
+};
+
 samp::RakNetClient gClient;
 bool gInitialized = false;
 bool gWsOpened = false;
 uint32_t gLastSyncSentMs = 0;
 uint32_t gLastHudUpdateMs = 0;
 uint16_t gLocalVehicleId = 0;
+int32_t gDesiredLocalSkin = 0;
+int32_t gAppliedLocalSkin = 0;
 std::vector<std::vector<uint8_t>> gInbox;
 std::map<uint16_t, RemotePedEntity> gRemotePeds;
 std::map<uint16_t, RemoteVehEntity> gRemoteVehs;
 std::map<uint16_t, WorldObjEntity> gWorldObjs;
+std::map<uint16_t, samp::TextLabel3D> gTextLabels;
+std::map<int32_t, WorldPickupEntity> gWorldPickups;
+std::map<int32_t, CustomModelEntry> gCustomModels;
+std::map<uint32_t, std::vector<uint8_t>> gArtworkDff;
+std::map<uint32_t, std::vector<uint8_t>> gArtworkTxd;
+std::map<uint32_t, int32_t> gLoadedCustomTxdSlots;
+std::map<uint32_t, std::string> gLoadedCustomTxdNames;
 std::vector<samp::RemovedBuilding> gRemovedBuildings;
 uint32_t gRemovedEntityTotal = 0;
 uint32_t gSpawnedObjectCount = 0;
+uint32_t gSpawnedPickupCount = 0;
+uint32_t gLoadedCustomModelCount = 0;
 PendingTeleport gPendingTp;
 PendingPutInVeh gPendingPutVeh;
 
@@ -138,6 +170,22 @@ EM_JS(void, js_mp_nametags, (const char *jsonPtr), {
     if (globalThis.__saMpNametags) globalThis.__saMpNametags(UTF8ToString(jsonPtr));
 });
 
+EM_JS(void, js_mp_label_set, (int id, uint32_t rgba, const char *textPtr), {
+    if (globalThis.__saMpLabelSet) globalThis.__saMpLabelSet(id, rgba >>> 0, globalThis.__saDecodeSampStr(textPtr));
+});
+
+EM_JS(void, js_mp_label_remove, (int id), {
+    if (globalThis.__saMpLabelRemove) globalThis.__saMpLabelRemove(id);
+});
+
+EM_JS(void, js_mp_labels_frame, (const char *jsonPtr), {
+    if (globalThis.__saMpLabelsFrame) globalThis.__saMpLabelsFrame(UTF8ToString(jsonPtr));
+});
+
+EM_JS(void, js_mp_fetch_artwork, (int fileType, uint32_t checksum, const char *urlPtr), {
+    if (globalThis.__saMpFetchArtwork) globalThis.__saMpFetchArtwork(fileType, checksum >>> 0, UTF8ToString(urlPtr));
+});
+
 std::string JsonEscape(const std::string &s) {
     std::string out;
     out.reserve(s.size() + 4);
@@ -148,10 +196,206 @@ std::string JsonEscape(const std::string &s) {
     return out;
 }
 
+// Resolve a SA-MP model ID (standard GTA ID or 0.3.DL custom ID) to an internal CModelInfo slot.
+// Returns -2 if the ID is a registered 0.3.DL custom model still downloading, or -1 if invalid.
+int32_t ResolveModelSlot(int32_t sampModelId) {
+    auto it = gCustomModels.find(sampModelId);
+    if (it != gCustomModels.end()) {
+        if (it->second.ready && it->second.internalSlot >= 0) return it->second.internalSlot;
+        return it->second.failed ? -1 : -2;
+    }
+    if (sampModelId >= 0 && sampModelId < NUM_MODEL_INFOS && CModelInfo::GetModelInfo(sampModelId)) {
+        return sampModelId;
+    }
+    return -1;
+}
+
+int32_t AllocateFreeModelInfoSlot() {
+    static int32_t cursor = NUM_MODEL_INFOS - 1;
+    for (int tries = 0; tries < 2000 && cursor >= 18000; ++tries, --cursor) {
+        if (CModelInfo::GetModelInfo(cursor) == nullptr) {
+            return cursor--;
+        }
+    }
+    for (int32_t i = NUM_MODEL_INFOS - 1; i >= 1000; --i) {
+        if (CModelInfo::GetModelInfo(i) == nullptr) return i;
+    }
+    return -1;
+}
+
+bool EnsureCustomTxdLoaded(uint32_t txdCrc, int32_t &outSlot, std::string &outName) {
+    auto it = gLoadedCustomTxdSlots.find(txdCrc);
+    if (it != gLoadedCustomTxdSlots.end()) {
+        outSlot = it->second;
+        outName = gLoadedCustomTxdNames[txdCrc];
+        return true;
+    }
+    auto dit = gArtworkTxd.find(txdCrc);
+    if (dit == gArtworkTxd.end() || dit->second.empty()) return false;
+
+    char nameBuf[24];
+    std::snprintf(nameBuf, sizeof(nameBuf), "dl%08x", txdCrc);
+    int32_t txdSlot = CTxdStore::FindTxdSlot(nameBuf);
+    if (txdSlot == -1) txdSlot = CTxdStore::AddTxdSlot(nameBuf);
+    if (txdSlot < 0) return false;
+
+    RwMemory mem;
+    mem.start = dit->second.data();
+    mem.length = static_cast<RwUInt32>(dit->second.size());
+    RwStream *stream = RwStreamOpen(rwSTREAMMEMORY, rwSTREAMREAD, &mem);
+    if (!stream) return false;
+    bool ok = CTxdStore::LoadTxd(txdSlot, stream);
+    RwStreamClose(stream, &mem);
+    if (!ok) return false;
+
+    CTxdStore::AddRef(txdSlot);
+    gLoadedCustomTxdSlots[txdCrc] = txdSlot;
+    gLoadedCustomTxdNames[txdCrc] = nameBuf;
+    outSlot = txdSlot;
+    outName = nameBuf;
+    return true;
+}
+
+void TryFinalizeCustomModels() {
+    int finalizedThisCall = 0;
+    for (auto &kv : gCustomModels) {
+        auto &entry = kv.second;
+        if (entry.ready || entry.failed) continue;
+        auto dffIt = gArtworkDff.find(entry.def.dffChecksum);
+        auto txdIt = gArtworkTxd.find(entry.def.txdChecksum);
+        if (dffIt == gArtworkDff.end() || txdIt == gArtworkTxd.end()) continue;
+
+        int32_t txdSlot = -1;
+        std::string txdName;
+        if (!EnsureCustomTxdLoaded(entry.def.txdChecksum, txdSlot, txdName)) {
+            entry.failed = true;
+            continue;
+        }
+
+        int32_t slot = AllocateFreeModelInfoSlot();
+        if (slot < 0) {
+            entry.failed = true;
+            continue;
+        }
+
+        char modelName[24];
+        std::snprintf(modelName, sizeof(modelName), "dlm%d", entry.def.newId);
+
+        RwMemory mem;
+        mem.start = dffIt->second.data();
+        mem.length = static_cast<RwUInt32>(dffIt->second.size());
+        RwStream *stream = RwStreamOpen(rwSTREAMMEMORY, rwSTREAMREAD, &mem);
+        if (!stream) {
+            entry.failed = true;
+            continue;
+        }
+
+        bool loaded = false;
+        CTxdStore::SetCurrentTxd(txdSlot);
+        if (entry.def.type == 1) {
+            // Custom 0.3.DL character skin (AddCharModel) — heap-allocated so we never exhaust ms_pedModelStore
+            CPedModelInfo *mi = new CPedModelInfo();
+            if (mi) {
+                mi->Init();
+                CModelInfo::SetModelInfo(slot, mi);
+                mi->SetModelName(modelName);
+                mi->SetTexDictionary(txdName.c_str());
+                if (entry.def.baseId >= 0 && entry.def.baseId < NUM_MODEL_INFOS &&
+                    CModelInfo::GetModelInfo(entry.def.baseId) &&
+                    CModelInfo::GetModelInfo(entry.def.baseId)->GetModelType() == MI_TYPE_PED) {
+                    auto *basePed = static_cast<CPedModelInfo *>(CModelInfo::GetModelInfo(entry.def.baseId));
+                    mi->SetMotionAnimGroup(basePed->GetMotionAnimGroup());
+                    mi->SetDefaultPedType(basePed->GetDefaultPedType());
+                    mi->SetDefaultPedStats(basePed->GetDefaultPedStats());
+                } else {
+                    mi->SetMotionAnimGroup(static_cast<AssocGroupId>(0));
+                    mi->SetDefaultPedType(PEDTYPE_CIVMALE);
+                    mi->SetDefaultPedStats(PEDSTAT_SENSIBLE_GUY);
+                }
+                loaded = CFileLoader::LoadClumpFile(stream, slot);
+            }
+        } else {
+            // Custom 0.3.DL object model (AddSimpleModel / AddSimpleModelTimed) — heap-allocated to bypass fixed ms_atomicModelStore cap
+            CAtomicModelInfo *mi = new CAtomicModelInfo();
+            if (mi) {
+                mi->Init();
+                CModelInfo::SetModelInfo(slot, mi);
+                mi->SetModelName(modelName);
+                mi->SetTexDictionary(txdName.c_str());
+                mi->SetLodDistance(300.0f);
+                mi->SetAlpha(255);
+                CCollisionPlugin::SetModelInfo(reinterpret_cast<CClumpModelInfo *>(mi));
+                loaded = CFileLoader::LoadAtomicFile(stream, slot);
+                CCollisionPlugin::SetModelInfo(nullptr);
+                if (loaded && !mi->HasColModel()) {
+                    auto *col = new CColModel();
+                    col->SetBoundBoxMin(CVector(-1.0f, -1.0f, -1.0f));
+                    col->SetBoundBoxMax(CVector(1.0f, 1.0f, 1.0f));
+                    col->SetBoundOffset(CVector(0.0f, 0.0f, 0.0f));
+                    col->SetBoundRadius(1.75f);
+                    mi->SetColModel(col, true);
+                }
+            }
+        }
+        RwStreamClose(stream, &mem);
+
+        if (loaded) {
+            CStreaming::ms_aInfoForModel[slot].SetStatus(STRINFO_LOADED);
+            CStreaming::ms_aInfoForModel[slot].SetFlag(STRFLAG_DONTDELETE);
+            entry.internalSlot = slot;
+            entry.ready = true;
+            ++gLoadedCustomModelCount;
+            std::fprintf(stderr, "[samp_mp] loaded 0.3.DL model newId=%d -> slot=%d (type=%u, total=%u)\n",
+                         entry.def.newId, slot, entry.def.type, gLoadedCustomModelCount);
+        } else {
+            CModelInfo::SetModelInfo(slot, nullptr);
+            entry.failed = true;
+            std::fprintf(stderr, "[samp_mp] failed to load 0.3.DL model newId=%d (type=%u)\n",
+                         entry.def.newId, entry.def.type);
+        }
+        // Finalize at most 4 custom models per tick to avoid frame hitches during bulk downloads
+        if (++finalizedThisCall >= 4) break;
+    }
+}
+
 uint32_t SafeRemotePedModel(uint32_t skin) {
-    if (skin == 0 || skin == 74 || skin > 299) return 105;
-    if (!CModelInfo::GetModelInfo(static_cast<int>(skin))) return 105;
-    return skin;
+    int32_t slot = ResolveModelSlot(static_cast<int32_t>(skin));
+    if (slot > 0 && slot != 74) return static_cast<uint32_t>(slot);
+    return 105;
+}
+
+void ApplyDesiredLocalSkin(CPlayerPed *player) {
+    if (!player || gDesiredLocalSkin == gAppliedLocalSkin) return;
+    int32_t slot = ResolveModelSlot(gDesiredLocalSkin);
+    if (slot == -2) return;  // wait for 0.3.DL custom skin download
+    if (slot < 0 || slot == 74) {
+        gAppliedLocalSkin = gDesiredLocalSkin;
+        return;
+    }
+    if (slot == 0) {
+        if (player->GetModelIndex() != 0) {
+            int32 animGrp = player->m_motionAnimGroup;
+            player->DeleteRwObject();
+            player->m_nModelIndex = -1;
+            player->SetModelIndex(0);
+            player->m_motionAnimGroup = static_cast<AssocGroupId>(animGrp);
+        }
+        CClothes::RebuildPlayer(player, false);
+        gAppliedLocalSkin = gDesiredLocalSkin;
+        std::fprintf(stderr, "[samp_mp] applied local player skin=0 (CJ)\n");
+        return;
+    }
+    if (!CStreaming::HasModelLoaded(slot)) {
+        CStreaming::RequestModel(slot, STRFLAG_DONTDELETE);
+        return;
+    }
+    int32 animGrp = player->m_motionAnimGroup;
+    player->DeleteRwObject();
+    player->m_nModelIndex = -1;
+    player->SetModelIndex(static_cast<uint32>(slot));
+    player->m_motionAnimGroup = static_cast<AssocGroupId>(animGrp);
+    gAppliedLocalSkin = gDesiredLocalSkin;
+    std::fprintf(stderr, "[samp_mp] applied local player skin=%d (slot=%d)\n", gDesiredLocalSkin, slot);
 }
 
 uint16_t FindServerVehicleId(CVehicle *veh) {
@@ -202,9 +446,9 @@ void DestroyWorldObj(WorldObjEntity &slot) {
 
 void TrySpawnWorldObj(WorldObjEntity &slot, int &streamBudget) {
     if (slot.obj || !slot.pendingSpawn) return;
-    int model = static_cast<int>(slot.info.modelId);
-    // Built-in GTA SA models live in [0, 19999]; skip unloaded 0.3.DL custom negative/high IDs safely.
-    if (model < 0 || model >= 20000 || !CModelInfo::GetModelInfo(model)) {
+    int32_t model = ResolveModelSlot(static_cast<int32_t>(slot.info.modelId));
+    if (model == -2) return;  // registered 0.3.DL custom model still downloading
+    if (model < 0) {
         slot.pendingSpawn = false;
         return;
     }
@@ -239,6 +483,93 @@ void TrySpawnWorldObj(WorldObjEntity &slot, int &streamBudget) {
         std::fprintf(stderr, "[samp_mp] spawned world objects=%u (tracked=%zu)\n",
                      gSpawnedObjectCount, gWorldObjs.size());
     }
+}
+
+void DestroyWorldPickup(WorldPickupEntity &slot) {
+    if (slot.handle >= 0) {
+        CPickups::RemovePickUp(slot.handle);
+        slot.handle = -1;
+        if (gSpawnedPickupCount > 0) --gSpawnedPickupCount;
+    }
+}
+
+void TrySpawnWorldPickup(WorldPickupEntity &slot, int &streamBudget) {
+    if (slot.handle >= 0 || !slot.pendingSpawn) return;
+    int32_t model = ResolveModelSlot(slot.info.modelId);
+    if (model == -2) return;  // 0.3.DL custom pickup model still downloading
+    if (model < 0) {
+        slot.pendingSpawn = false;
+        return;
+    }
+    if (!CStreaming::HasModelLoaded(model)) {
+        if (streamBudget > 0) {
+            CStreaming::RequestModel(model, STRFLAG_DONTDELETE);
+            --streamBudget;
+        }
+        return;
+    }
+    // Use PICKUP_ON_STREET (2) so the pickup stays visibly spinning while SampWebTick notifies server on touch.
+    int32_t h = CPickups::GenerateNewOne(
+        CVector(slot.info.pos[0], slot.info.pos[1], slot.info.pos[2]),
+        static_cast<UInt32>(model),
+        PICKUP_ON_STREET, 0, 0, false, nullptr);
+    slot.handle = h;
+    slot.pendingSpawn = false;
+    if (h >= 0) {
+        ++gSpawnedPickupCount;
+        if (gSpawnedPickupCount <= 5 || (gSpawnedPickupCount % 25) == 0) {
+            std::fprintf(stderr, "[samp_mp] spawned pickups=%u (tracked=%zu)\n",
+                         gSpawnedPickupCount, gWorldPickups.size());
+        }
+    }
+}
+
+void Update3DTextLabels() {
+    if (gTextLabels.empty() || RsGlobal.screenWidth <= 0 || RsGlobal.screenHeight <= 0) return;
+    CVector camPos = TheCamera.GetPosition();
+    std::string json = "[";
+    bool first = true;
+    for (const auto &kv : gTextLabels) {
+        const auto &lbl = kv.second;
+        if (lbl.text.empty()) continue;
+        CVector worldPos(lbl.pos[0], lbl.pos[1], lbl.pos[2]);
+        if (lbl.attachPlayerId != 0xFFFF) {
+            if (lbl.attachPlayerId == gClient.localPlayerId()) {
+                continue;  // don't draw self-attached labels in our own face
+            }
+            auto pit = gRemotePeds.find(lbl.attachPlayerId);
+            if (pit == gRemotePeds.end() || !pit->second.ped) continue;
+            worldPos = pit->second.ped->GetPosition() + worldPos;
+        } else if (lbl.attachVehicleId != 0xFFFF) {
+            auto vit = gRemoteVehs.find(lbl.attachVehicleId);
+            if (vit == gRemoteVehs.end() || !vit->second.veh) continue;
+            worldPos = vit->second.veh->GetPosition() + worldPos;
+        }
+        float maxDist = lbl.drawDistance > 1.0f ? lbl.drawDistance : 40.0f;
+        float dist = (worldPos - camPos).Magnitude();
+        if (dist > maxDist || dist < 0.3f) continue;
+
+        RwV3d screen;
+        float w = 0.0f, h = 0.0f;
+        if (!CSprite::CalcScreenCoors(worldPos, &screen, &w, &h, true, true)) continue;
+        if (screen.z <= 0.1f) continue;
+        float nx = screen.x / static_cast<float>(RsGlobal.screenWidth);
+        float ny = screen.y / static_cast<float>(RsGlobal.screenHeight);
+        if (nx < -0.15f || nx > 1.15f || ny < -0.15f || ny > 1.15f) continue;
+
+        float scale = 1.0f - (dist / (maxDist * 1.6f));
+        if (scale < 0.65f) scale = 0.65f;
+        if (scale > 1.05f) scale = 1.05f;
+
+        if (!first) json += ",";
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "{\"id\":%u,\"x\":%.4f,\"y\":%.4f,\"s\":%.2f}",
+                      lbl.id, nx, ny, scale);
+        json += buf;
+        first = false;
+    }
+    json += "]";
+    js_mp_labels_frame(json.c_str());
 }
 
 uint32_t ApplyRemoveBuilding(const samp::RemovedBuilding &rb) {
@@ -460,6 +791,9 @@ void SetupClientCallbacks() {
     cb.onLocalTeleport = [](float x, float y, float z, float angle, bool hasAngle) {
         gPendingTp = {true, x, y, z, angle, hasAngle};
     };
+    cb.onLocalSkin = [](uint32_t skin) {
+        gDesiredLocalSkin = static_cast<int32_t>(skin);
+    };
     cb.onWeather = [](uint8_t weather) {
         CWeather::ForceWeatherNow(static_cast<short>(weather));
     };
@@ -657,6 +991,45 @@ void SetupClientCallbacks() {
                          gRemovedBuildings.size(), gRemovedEntityTotal);
         }
     };
+    cb.onTextLabelShow = [](const samp::TextLabel3D &lbl) {
+        gTextLabels[lbl.id] = lbl;
+        js_mp_label_set(static_cast<int>(lbl.id), lbl.color, lbl.text.c_str());
+        if (gTextLabels.size() <= 5 || (gTextLabels.size() % 25) == 0) {
+            std::fprintf(stderr, "[samp_mp] 3DTextLabels active=%zu\n", gTextLabels.size());
+        }
+    };
+    cb.onTextLabelHide = [](uint16_t id) {
+        gTextLabels.erase(id);
+        js_mp_label_remove(static_cast<int>(id));
+    };
+    cb.onPickupCreate = [](const samp::WorldPickup &pk) {
+        auto &slot = gWorldPickups[pk.id];
+        DestroyWorldPickup(slot);
+        slot.info = pk;
+        slot.pendingSpawn = true;
+        slot.lastTouchMs = 0;
+    };
+    cb.onPickupDestroy = [](int32_t id) {
+        auto it = gWorldPickups.find(id);
+        if (it != gWorldPickups.end()) {
+            DestroyWorldPickup(it->second);
+            gWorldPickups.erase(it);
+        }
+    };
+    cb.onCustomModelDef = [](const samp::CustomModelDef &def) {
+        auto &entry = gCustomModels[def.newId];
+        entry.def = def;
+        if (gCustomModels.size() <= 5 || (gCustomModels.size() % 10) == 0) {
+            std::fprintf(stderr, "[samp_mp] registered 0.3.DL model def newId=%d base=%d type=%u (total=%zu)\n",
+                         def.newId, def.baseId, def.type, gCustomModels.size());
+        }
+        TryFinalizeCustomModels();
+    };
+    cb.onCustomModelUrl = [](uint8_t fileType, uint32_t checksum, const std::string &url) {
+        std::fprintf(stderr, "[samp_mp] 0.3.DL artwork url type=%u crc=%08x url=%s\n",
+                     fileType, checksum, url.c_str());
+        js_mp_fetch_artwork(static_cast<int>(fileType), checksum, url.c_str());
+    };
     cb.onUnhandledRpc = [](uint8_t rpcId) {
         static uint32_t seen[256] = {};
         if (++seen[rpcId] == 1) {
@@ -732,6 +1105,7 @@ void SampWebTick() {
         }
     }
     gClient.tick(nowMs);
+    TryFinalizeCustomModels();
 
     CPlayerPed *player = FindPlayerPed();
     if (player && gPendingTp.active) {
@@ -769,11 +1143,34 @@ void SampWebTick() {
         }
     }
 
+    // Apply local player skin once streamed in
+    if (player && gClient.state() == samp::ConnState::Spawned) {
+        ApplyDesiredLocalSkin(player);
+    }
+
     // Stream & spawn server objects (budgeted per frame so bulk streamer bursts stay smooth)
     int objStreamBudget = 32;
     for (auto &kv : gWorldObjs) {
         if (kv.second.pendingSpawn) {
             TrySpawnWorldObj(kv.second, objStreamBudget);
+        }
+    }
+
+    // Stream & spawn server pickups + detect local player touch -> RPC_PickedUpPickup (131)
+    int pickupStreamBudget = 8;
+    CVector localPos = player ? player->GetPosition() : CVector(0, 0, 0);
+    for (auto &kv : gWorldPickups) {
+        auto &slot = kv.second;
+        if (slot.pendingSpawn) {
+            TrySpawnWorldPickup(slot, pickupStreamBudget);
+        } else if (player && gClient.state() == samp::ConnState::Spawned && slot.handle >= 0) {
+            float dx = localPos.x - slot.info.pos[0];
+            float dy = localPos.y - slot.info.pos[1];
+            float dz = localPos.z - slot.info.pos[2];
+            if (dx * dx + dy * dy + dz * dz < 2.25f && (nowMs - slot.lastTouchMs) > 1500) {
+                slot.lastTouchMs = nowMs;
+                gClient.sendPickedUpPickup(slot.info.id);
+            }
         }
     }
 
@@ -884,8 +1281,9 @@ void SampWebTick() {
         }
     }
 
-    // Project 3D nametags onto screen every frame
+    // Project 3D nametags and 3D text labels onto screen every frame
     UpdateNametags();
+    Update3DTextLabels();
 
     if (nowMs - gLastHudUpdateMs >= 1000 && gClient.state() >= samp::ConnState::Connected) {
         gLastHudUpdateMs = nowMs;
@@ -927,6 +1325,21 @@ EMSCRIPTEN_KEEPALIVE void SampWebSendChat(const char *msg) {
 EMSCRIPTEN_KEEPALIVE void SampWebDialogResponse(int dialogId, int response, int listItem, const char *inputText) {
     gClient.sendDialogResponse(static_cast<int16_t>(dialogId), static_cast<uint8_t>(response),
                                static_cast<int16_t>(listItem), inputText ? inputText : "");
+}
+
+EMSCRIPTEN_KEEPALIVE void SampWebOnArtworkData(int fileType, uint32_t checksum, const uint8_t *data, int len) {
+    if (!data || len <= 0 || len > 16 * 1024 * 1024) return;
+    // SA-MP 0.3.DL fileType: 1 = DFF, 2 = TXD (also match against known checksums defensively)
+    bool isTxd = (fileType == 2);
+    for (const auto &kv : gCustomModels) {
+        if (kv.second.def.txdChecksum == checksum) { isTxd = true; break; }
+        if (kv.second.def.dffChecksum == checksum) { isTxd = false; break; }
+    }
+    if (isTxd) {
+        gArtworkTxd[checksum].assign(data, data + len);
+    } else {
+        gArtworkDff[checksum].assign(data, data + len);
+    }
 }
 
 }  // extern "C"

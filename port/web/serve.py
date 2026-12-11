@@ -10,8 +10,10 @@ import mimetypes
 import os
 import random
 import socket
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 SKIP_TOP_DIRS = {"movies"}
 SKIP_PREFIXES = ()
@@ -50,7 +52,16 @@ def pick_free_port():
         return s.getsockname()[1]
 
 
-def make_handler(build_dir: str, web_dir: str, assets_dir: str, manifest_bytes: bytes, cef_dir: str = None, public_dir: str = None):
+def make_handler(
+    build_dir: str,
+    web_dir: str,
+    assets_dir: str,
+    manifest_bytes: bytes,
+    cef_dir: str = None,
+    public_dir: str = None,
+    artwork_host: str = "127.0.0.1",
+    artwork_port: int = 0,
+):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -117,6 +128,35 @@ def make_handler(build_dir: str, web_dir: str, assets_dir: str, manifest_bytes: 
             if path in ("/", "/index.html"):
                 path = "/gta_sa.html"
 
+            if path == "/artwork" and artwork_port > 0:
+                qs = parse_qs(urlparse(self.path).query)
+                raw_url = (qs.get("url") or [""])[0]
+                parsed = urlparse(raw_url)
+                if parsed.scheme not in ("http", "https") or not parsed.path:
+                    self.send_error(400)
+                    return
+                target = f"http://{artwork_host}:{artwork_port}{parsed.path}"
+                if parsed.query:
+                    target += f"?{parsed.query}"
+                try:
+                    req = urllib.request.Request(target, headers={"User-Agent": "SAMP/0.3"})
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        body = resp.read(16 * 1024 * 1024 + 1)
+                    if len(body) > 16 * 1024 * 1024:
+                        self.send_error(413)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except urllib.error.HTTPError as exc:
+                    self.send_error(exc.code)
+                except Exception:
+                    self.send_error(502)
+                return
+
             if path == "/assets/manifest.json":
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -165,6 +205,8 @@ def main():
     ap.add_argument("--assets", required=True)
     ap.add_argument("--cef-dir", default="", help="Optional directory of CEF UI pages served at /cef/")
     ap.add_argument("--public-dir", default="", help="Optional static public root (serves /cef/, /skins/, /logo.png, etc.)")
+    ap.add_argument("--artwork-host", default="127.0.0.1", help="Upstream open.mp 0.3.DL artwork HTTP host")
+    ap.add_argument("--artwork-port", type=int, default=0, help="Upstream open.mp 0.3.DL artwork HTTP port (0 disables /artwork)")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--include-streams", action="store_true")
     args = ap.parse_args()
@@ -177,7 +219,14 @@ def main():
     manifest = build_manifest(assets_dir, include_streams=args.include_streams)
     port = args.port or pick_free_port()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(build_dir, web_dir, assets_dir, manifest, cef_dir, public_dir))
+    httpd = ThreadingHTTPServer(
+        ("127.0.0.1", port),
+        make_handler(
+            build_dir, web_dir, assets_dir, manifest,
+            cef_dir=cef_dir, public_dir=public_dir,
+            artwork_host=args.artwork_host, artwork_port=args.artwork_port,
+        ),
+    )
     print(f"SERVING http://127.0.0.1:{port}/gta_sa.html (manifest {len(manifest)} bytes)", flush=True)
     httpd.serve_forever()
 

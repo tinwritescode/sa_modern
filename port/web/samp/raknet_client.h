@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -118,6 +119,36 @@ struct RemovedBuilding {
     float radius = 0.0f;
 };
 
+struct TextLabel3D {
+    uint16_t id = 0;
+    uint32_t color = 0xFFFFFFFF;
+    float pos[3] = {0, 0, 0};
+    float drawDistance = 40.0f;
+    bool testLOS = false;
+    uint16_t attachPlayerId = 0xFFFF;
+    uint16_t attachVehicleId = 0xFFFF;
+    std::string text;
+};
+
+struct WorldPickup {
+    int32_t id = 0;
+    int32_t modelId = 0;
+    int32_t type = 0;
+    float pos[3] = {0, 0, 0};
+};
+
+struct CustomModelDef {
+    uint32_t poolId = 0;
+    uint8_t type = 0;          // 1 = Skin, 2 = Object
+    int32_t virtualWorld = -1;
+    int32_t baseId = 0;
+    int32_t newId = 0;
+    uint32_t dffChecksum = 0;
+    uint32_t txdChecksum = 0;
+    uint32_t dffSize = 0;
+    uint32_t txdSize = 0;
+};
+
 struct Callbacks {
     std::function<void(const uint8_t *data, size_t len)> sendRawDatagram;
     std::function<void(uint32_t rgba, const std::string &text)> onChatMessage;
@@ -146,6 +177,12 @@ struct Callbacks {
     std::function<void(uint16_t objectId, float rx, float ry, float rz)> onObjectSetRot;
     std::function<void(uint16_t objectId)> onObjectDestroy;
     std::function<void(const RemovedBuilding &rb)> onRemoveBuilding;
+    std::function<void(const TextLabel3D &label)> onTextLabelShow;
+    std::function<void(uint16_t labelId)> onTextLabelHide;
+    std::function<void(const WorldPickup &pickup)> onPickupCreate;
+    std::function<void(int32_t pickupId)> onPickupDestroy;
+    std::function<void(const CustomModelDef &def)> onCustomModelDef;
+    std::function<void(uint8_t fileType, uint32_t checksum, const std::string &url)> onCustomModelUrl;
     std::function<void(uint8_t rpcId)> onUnhandledRpc;
 };
 
@@ -172,6 +209,7 @@ public:
     void sendEnterVehicle(uint16_t vehicleId, uint8_t passenger = 0);
     void sendExitVehicle(uint16_t vehicleId);
     void sendDialogResponse(int16_t dialogId, uint8_t response, int16_t listItem, const std::string &inputText);
+    void sendPickedUpPickup(int32_t pickupId);
     void sendChat(const std::string &text);
     void sendCommand(const std::string &cmd);
     void requestClass(uint16_t classId);
@@ -231,6 +269,8 @@ private:
     std::map<uint16_t, RemotePlayer> players_;
     std::map<uint16_t, RemoteVehicle> vehicles_;
     std::map<uint8_t, uint32_t> rpcCounts_;
+    std::set<uint32_t> requestedDffs_;
+    std::set<uint32_t> requestedTxds_;
 };
 
 }  // namespace samp

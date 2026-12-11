@@ -51,6 +51,7 @@ constexpr uint8_t RPC_CLIENT_JOIN = 25;
 constexpr uint8_t RPC_ENTER_VEHICLE = 26;
 constexpr uint8_t RPC_SET_PLAYER_TIME = 29;
 constexpr uint8_t RPC_WORLD_PLAYER_ADD = 32;
+constexpr uint8_t RPC_SHOW_TEXT_LABEL = 36;
 constexpr uint8_t RPC_REMOVE_BUILDING = 43;
 constexpr uint8_t RPC_CREATE_OBJECT = 44;
 constexpr uint8_t RPC_SET_OBJECT_POS = 45;
@@ -58,17 +59,21 @@ constexpr uint8_t RPC_SET_OBJECT_ROT = 46;
 constexpr uint8_t RPC_DESTROY_OBJECT = 47;
 constexpr uint8_t RPC_COMMAND = 50;
 constexpr uint8_t RPC_SPAWN = 52;
+constexpr uint8_t RPC_HIDE_TEXT_LABEL = 58;
 constexpr uint8_t RPC_SHOW_DIALOG = 61;
 constexpr uint8_t RPC_DIALOG_RESPONSE = 62;
+constexpr uint8_t RPC_DESTROY_PICKUP = 63;
 constexpr uint8_t RPC_SET_SPAWN_INFO = 68;
 constexpr uint8_t RPC_PUT_PLAYER_IN_VEHICLE = 70;
 constexpr uint8_t RPC_INTERPOLATE_CAMERA = 82;
 constexpr uint8_t RPC_CLIENT_MESSAGE = 93;
 constexpr uint8_t RPC_SET_WORLD_TIME = 94;
+constexpr uint8_t RPC_CREATE_PICKUP = 95;
 constexpr uint8_t RPC_CHAT = 101;
 constexpr uint8_t RPC_TOGGLE_SPECTATING = 124;
 constexpr uint8_t RPC_REQUEST_CLASS = 128;
 constexpr uint8_t RPC_REQUEST_SPAWN = 129;
+constexpr uint8_t RPC_PICKED_UP_PICKUP = 131;
 constexpr uint8_t RPC_SERVER_JOIN = 137;
 constexpr uint8_t RPC_SERVER_QUIT = 138;
 constexpr uint8_t RPC_INIT_GAME = 139;
@@ -84,6 +89,9 @@ constexpr uint8_t RPC_WORLD_PLAYER_REMOVE = 163;
 constexpr uint8_t RPC_WORLD_VEHICLE_ADD = 164;
 constexpr uint8_t RPC_WORLD_VEHICLE_REMOVE = 165;
 constexpr uint8_t RPC_MODEL_REQUEST = 179;
+constexpr uint8_t RPC_REQUEST_DFF = 181;
+constexpr uint8_t RPC_REQUEST_TXD = 182;
+constexpr uint8_t RPC_MODEL_URL = 183;
 constexpr uint8_t RPC_FINISH_DOWNLOAD = 184;
 constexpr uint8_t RPC_DOWNLOAD_COMPLETED = 185;
 
@@ -256,6 +264,8 @@ void RakNetClient::connect(const std::string &nickname, uint16_t serverPort, con
     players_.clear();
     vehicles_.clear();
     rpcCounts_.clear();
+    requestedDffs_.clear();
+    requestedTxds_.clear();
     spawnInfo_ = SpawnInfo{};
     spawnRequested_ = false;
     lastHandshakeMs_ = 0;
@@ -636,14 +646,42 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
         return;
     }
     case RPC_MODEL_REQUEST: {
-        uint32_t poolId = 0, count = 0;
-        if (bs.read(poolId) && bs.read(count)) {
-            customModelCount_ = count;
+        CustomModelDef def;
+        int32_t count = 0;
+        uint8_t timeOn = 0, timeOff = 0;
+        if (bs.read(def.poolId) && bs.read(count)) {
+            customModelCount_ = count > 0 ? static_cast<uint32_t>(count) : 0;
             lastModelReqMs_ = nowMs;
-            if (!finishDownloadSent_ && count > 0 && poolId + 1 >= count) {
+            if (bs.read(def.type) && bs.read(def.virtualWorld) && bs.read(def.baseId) &&
+                bs.read(def.newId) && bs.read(def.dffChecksum) && bs.read(def.txdChecksum) &&
+                bs.read(def.dffSize) && bs.read(def.txdSize)) {
+                bs.read(timeOn);
+                bs.read(timeOff);
+                if (cb_.onCustomModelDef) cb_.onCustomModelDef(def);
+                if (def.txdChecksum != 0 && requestedTxds_.insert(def.txdChecksum).second) {
+                    BitStream req;
+                    req.write(def.txdChecksum);
+                    sendRpc(RPC_REQUEST_TXD, req.data(), req.bitsUsed());
+                }
+                if (def.dffChecksum != 0 && requestedDffs_.insert(def.dffChecksum).second) {
+                    BitStream req;
+                    req.write(def.dffChecksum);
+                    sendRpc(RPC_REQUEST_DFF, req.data(), req.bitsUsed());
+                }
+            }
+            if (!finishDownloadSent_ && count > 0 && def.poolId + 1 >= static_cast<uint32_t>(count)) {
                 finishDownloadSent_ = true;
                 sendRpc(RPC_FINISH_DOWNLOAD, nullptr, 0);
             }
+        }
+        return;
+    }
+    case RPC_MODEL_URL: {
+        uint8_t respType = 0, fileType = 0;
+        uint32_t checksum = 0;
+        std::string url;
+        if (bs.read(respType) && bs.read(fileType) && bs.read(checksum) && bs.readDynStr8(url)) {
+            if (cb_.onCustomModelUrl) cb_.onCustomModelUrl(fileType, checksum, url);
         }
         return;
     }
@@ -656,14 +694,15 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
         bool ok = bs.read(team) && bs.read(skin);
         if (ok && useDL_) ok = bs.read(customSkin);
         if (ok && bs.read(unk) && bs.read(x) && bs.read(y) && bs.read(z) && bs.read(angle)) {
+            uint32_t resolvedSkin = (useDL_ && customSkin != 0) ? customSkin : skin;
             spawnInfo_.valid = true;
             spawnInfo_.team = team;
-            spawnInfo_.skin = skin;
+            spawnInfo_.skin = resolvedSkin;
             spawnInfo_.pos[0] = x;
             spawnInfo_.pos[1] = y;
             spawnInfo_.pos[2] = z;
             spawnInfo_.angle = angle;
-            if (cb_.onLocalSkin) cb_.onLocalSkin(skin);
+            if (cb_.onLocalSkin) cb_.onLocalSkin(resolvedSkin);
         }
         return;
     }
@@ -964,6 +1003,37 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
         if (bs.read(id) && cb_.onObjectDestroy) cb_.onObjectDestroy(id);
         return;
     }
+    case RPC_SHOW_TEXT_LABEL: {
+        TextLabel3D lbl;
+        uint8_t los = 0;
+        if (bs.read(lbl.id) && bs.read(lbl.color) &&
+            bs.read(lbl.pos[0]) && bs.read(lbl.pos[1]) && bs.read(lbl.pos[2]) &&
+            bs.read(lbl.drawDistance) && bs.read(los) &&
+            bs.read(lbl.attachPlayerId) && bs.read(lbl.attachVehicleId) &&
+            bs.readCompressedStr(lbl.text)) {
+            lbl.testLOS = (los != 0);
+            if (cb_.onTextLabelShow) cb_.onTextLabelShow(lbl);
+        }
+        return;
+    }
+    case RPC_HIDE_TEXT_LABEL: {
+        uint16_t id = 0;
+        if (bs.read(id) && cb_.onTextLabelHide) cb_.onTextLabelHide(id);
+        return;
+    }
+    case RPC_CREATE_PICKUP: {
+        WorldPickup pk;
+        if (bs.read(pk.id) && bs.read(pk.modelId) && bs.read(pk.type) &&
+            bs.read(pk.pos[0]) && bs.read(pk.pos[1]) && bs.read(pk.pos[2])) {
+            if (cb_.onPickupCreate) cb_.onPickupCreate(pk);
+        }
+        return;
+    }
+    case RPC_DESTROY_PICKUP: {
+        int32_t id = 0;
+        if (bs.read(id) && cb_.onPickupDestroy) cb_.onPickupDestroy(id);
+        return;
+    }
     default:
         if (cb_.onUnhandledRpc) cb_.onUnhandledRpc(rpcId);
         return;
@@ -1113,6 +1183,13 @@ void RakNetClient::sendDialogResponse(int16_t dialogId, uint8_t response, int16_
     bs.write(listItem);
     bs.writeDynStr8(inputText.substr(0, 128));
     sendRpc(RPC_DIALOG_RESPONSE, bs.data(), bs.bitsUsed());
+}
+
+void RakNetClient::sendPickedUpPickup(int32_t pickupId) {
+    if (state_ < ConnState::Spawned) return;
+    BitStream bs;
+    bs.write(pickupId);
+    sendRpc(RPC_PICKED_UP_PICKUP, bs.data(), bs.bitsUsed());
 }
 
 void RakNetClient::requestClass(uint16_t classId) {
