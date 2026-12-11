@@ -9,6 +9,7 @@
     html, body { width: 100%; height: 100%; background: #000; color: #e5e7eb; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; overflow: hidden; }
     #stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
     canvas#canvas { width: 100%; height: 100%; display: block; background: #000; outline: none; }
+    #mpTracerCanvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 13; pointer-events: none; }
     #hud {
       position: fixed; bottom: 10px; right: 10px; z-index: 20;
       background: rgba(10, 12, 16, 0.72); backdrop-filter: blur(8px);
@@ -17,6 +18,35 @@
     }
     #hud b { color: #fbbf24; }
     #mpStatus { color: #34d399; font-weight: 600; display: none; }
+    #mpCheckpointHud {
+      position: fixed; top: 12px; right: 12px; z-index: 21; display: none;
+      background: rgba(185, 28, 28, 0.85); color: #fff; border: 1px solid rgba(255,255,255,0.28);
+      border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 700; pointer-events: none;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+    }
+    #mpGameText {
+      position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%); z-index: 23;
+      display: none; text-align: center; pointer-events: none;
+      font: 900 clamp(22px, 3.4vw, 44px)/1.15 "Impact", "Arial Black", system-ui, sans-serif;
+      letter-spacing: 0.03em; text-transform: uppercase;
+      text-shadow: 0 3px 0 #000, 2px 0 0 #000, -2px 0 0 #000, 0 -2px 0 #000, 0 6px 18px rgba(0,0,0,0.85);
+    }
+    #mpTextDraws {
+      position: fixed; inset: 0; z-index: 16; pointer-events: none; overflow: hidden;
+    }
+    .mp-td {
+      position: absolute; white-space: pre-wrap; font-weight: 700; line-height: 1.2;
+      text-shadow: 0 1px 2px #000, 1px 0 2px #000;
+      padding: 2px 5px; border-radius: 3px;
+    }
+    #mpGangZones {
+      position: fixed; bottom: 72px; right: 10px; z-index: 19; display: flex; flex-direction: column;
+      gap: 4px; pointer-events: none;
+    }
+    .mp-gz-pill {
+      font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 5px;
+      border: 1px solid rgba(255,255,255,0.22); color: #fff; text-shadow: 0 1px 2px #000;
+    }
     #mpNametags {
       position: fixed; inset: 0; z-index: 15; pointer-events: none; overflow: hidden;
     }
@@ -139,8 +169,13 @@
   <div id="stage">
     <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
   </div>
+  <canvas id="mpTracerCanvas"></canvas>
   <div id="mpTextLabels"></div>
   <div id="mpNametags"></div>
+  <div id="mpTextDraws"></div>
+  <div id="mpGangZones"></div>
+  <div id="mpCheckpointHud"></div>
+  <div id="mpGameText"></div>
   <div id="mpCefLayer"></div>
   <div id="mpChat">
     <div id="mpChatLog"></div>
@@ -178,18 +213,48 @@
     const params = new URLSearchParams(location.search);
     const autoPlay = params.get('autoplay') === '1';
     const debugLog = params.get('debug') === '1';
-    const mpWsUrl = params.get('ws') || '';
+
+    // Production gtavlc-web Rust relay mode (?relay=ws://host:port/relay&t=...&ticket=...)
+    // Eliminates ws_udp_relay.py and omp_cef_relay.mjs when connected to gtavlc/web/relay.
+    const relayParam = params.get('relay') || '';
+    const relayTicket = params.get('ticket') || '';
+    const relayToken = params.get('t') || (relayParam ? ('sa_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36)) : '');
+
+    function buildRelayUrl(proto) {
+      if (!relayParam) return '';
+      const u = new URL(relayParam, location.href.replace(/^http/, 'ws'));
+      if (relayToken) u.searchParams.set('t', relayToken);
+      if (relayTicket) u.searchParams.set('ticket', relayTicket);
+      if (proto) u.searchParams.set('proto', proto);
+      return u.href;
+    }
+    function relayHttpOrigin() {
+      if (!relayParam) return '';
+      const u = new URL(relayParam, location.href);
+      u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+      return u.origin;
+    }
+
+    const mpWsUrl = relayParam ? buildRelayUrl('') : (params.get('ws') || '');
     const mpNick = params.get('nick') || ('Web_' + Math.floor(100 + Math.random() * 900));
     const mpSport = params.get('sport') || '7777';
     const mpPass = params.get('pass') || '';
     const mpDL = params.get('dl') || '';
-    const mpCefWsUrl = params.get('cef') || '';
+    // In Rust relay mode, CEF connects directly to ?proto=cef using samp-cef protobuf (matching gtavlc/web/relay/src/cef.rs)
+    const mpCefMode = relayParam ? 'rust-proto-cef' : (params.get('cef') ? 'json' : '');
+    const mpCefWsUrl = relayParam ? buildRelayUrl('cef') : (params.get('cef') || '');
     const mpCefBase = (params.get('cefBase') || '/cef').replace(/\/+$/, '');
-    const mpArtworkProxy = params.get('artwork') || '/artwork';
+    const mpArtworkProxy = params.get('artwork') || (relayParam ? (relayHttpOrigin() + '/artwork') : '/artwork');
 
     const canvas = document.getElementById('canvas');
+    const tracerCanvas = document.getElementById('mpTracerCanvas');
+    const tracerCtx = tracerCanvas.getContext('2d');
     const hudStats = document.getElementById('hudStats');
     const mpStatusEl = document.getElementById('mpStatus');
+    const mpCheckpointHud = document.getElementById('mpCheckpointHud');
+    const mpGameTextEl = document.getElementById('mpGameText');
+    const mpTextDrawsEl = document.getElementById('mpTextDraws');
+    const mpGangZonesEl = document.getElementById('mpGangZones');
     const mpTextLabelsEl = document.getElementById('mpTextLabels');
     const mpNametagsEl = document.getElementById('mpNametags');
     const mpCefLayer = document.getElementById('mpCefLayer');
@@ -259,6 +324,40 @@
       }
     }
 
+    // Parse SA-MP GameText / TextDraw ~r~ ~g~ ~b~ ~y~ ~w~ ~p~ ~l~ ~n~ tags
+    function renderGtaTildeText(container, text, defaultColor) {
+      const palette = {
+        r: '#ef4444', g: '#22c55e', b: '#3b82f6', y: '#facc15',
+        w: '#ffffff', p: '#c084fc', l: '#111827', s: '#e2e8f0',
+      };
+      let curColor = defaultColor || '#ffffff';
+      const parts = String(text || '').split(/(~[a-zA-Z]~)/g);
+      for (const part of parts) {
+        const m = /^~([a-zA-Z])~$/.exec(part);
+        if (m) {
+          const tag = m[1].toLowerCase();
+          if (tag === 'n') {
+            container.appendChild(document.createElement('br'));
+          } else if (palette[tag]) {
+            curColor = palette[tag];
+          }
+        } else if (part) {
+          const span = document.createElement('span');
+          span.style.color = curColor;
+          span.textContent = part;
+          container.appendChild(span);
+        }
+      }
+    }
+
+    function abgrToCss(abgr) {
+      const a = ((abgr >>> 24) & 255) / 255;
+      const b = (abgr >>> 16) & 255;
+      const g = (abgr >>> 8) & 255;
+      const r = abgr & 255;
+      return `rgba(${r},${g},${b},${a.toFixed(2)})`;
+    }
+
     function appendSampChat(rgba, text) {
       const line = document.createElement('div');
       const r = (rgba >>> 24) & 255, g = (rgba >>> 16) & 255, b = (rgba >>> 8) & 255;
@@ -266,6 +365,144 @@
       mpChatLog.appendChild(line);
       while (mpChatLog.children.length > 10) mpChatLog.removeChild(mpChatLog.firstChild);
     }
+
+    // ---- Mốc 1 & 2 HUD Overlays: GameText, Checkpoint, TextDraws, GangZones, AudioStream, Bullet Tracers ----
+    let gameTextTimer = null;
+    globalThis.__saMpGameText = function (style, timeMs, text) {
+      if (gameTextTimer) { clearTimeout(gameTextTimer); gameTextTimer = null; }
+      mpGameTextEl.innerHTML = '';
+      renderGtaTildeText(mpGameTextEl, text, '#facc15');
+      mpGameTextEl.style.top = (style === 4 || style === 6) ? '24%' : (style === 1 ? '62%' : '38%');
+      mpGameTextEl.style.display = 'block';
+      const dur = Math.max(1000, Math.min(15000, timeMs || 3500));
+      gameTextTimer = setTimeout(() => { mpGameTextEl.style.display = 'none'; }, dur);
+    };
+
+    globalThis.__saMpCheckpoint = function (active, isRace, x, y, z, size, dist) {
+      if (!active) {
+        mpCheckpointHud.style.display = 'none';
+        return;
+      }
+      mpCheckpointHud.style.display = 'block';
+      mpCheckpointHud.textContent = (isRace ? 'RACE CP' : 'CHECKPOINT') + ' · ' + Math.round(dist || 0) + 'm';
+    };
+
+    const mpTextDrawStore = new Map();
+    globalThis.__saMpTextDrawShow = function (id, x, y, lx, ly, colAbgr, boxAbgr, flags, style, text) {
+      let el = mpTextDrawStore.get(id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'mp-td';
+        mpTextDrawsEl.appendChild(el);
+        mpTextDrawStore.set(id, el);
+      }
+      el.style.left = Math.max(0, Math.min(95, (x / 640) * 100)).toFixed(2) + '%';
+      el.style.top = Math.max(0, Math.min(95, (y / 448) * 100)).toFixed(2) + '%';
+      el.style.fontSize = Math.max(11, Math.min(34, (ly || 1.0) * 13)).toFixed(1) + 'px';
+      if ((flags & 1) && boxAbgr) {
+        el.style.background = abgrToCss(boxAbgr);
+      } else {
+        el.style.background = 'rgba(0,0,0,0.32)';
+      }
+      el.innerHTML = '';
+      renderGtaTildeText(el, text, abgrToCss(colAbgr || 0xFFFFFFFF));
+    };
+    globalThis.__saMpTextDrawHide = function (id) {
+      const el = mpTextDrawStore.get(id);
+      if (el) { el.remove(); mpTextDrawStore.delete(id); }
+    };
+    globalThis.__saMpTextDrawText = function (id, text) {
+      const el = mpTextDrawStore.get(id);
+      if (!el) return;
+      el.innerHTML = '';
+      renderGtaTildeText(el, text, '#ffffff');
+    };
+
+    const mpGangZoneStore = new Map();
+    globalThis.__saMpGangZone = function (action, id, minX, minY, maxX, maxY, abgr) {
+      if (action === 0) {
+        const el = mpGangZoneStore.get(id);
+        if (el) { el.remove(); mpGangZoneStore.delete(id); }
+        return;
+      }
+      let el = mpGangZoneStore.get(id);
+      if (!el && action === 1) {
+        el = document.createElement('div');
+        el.className = 'mp-gz-pill';
+        mpGangZonesEl.appendChild(el);
+        mpGangZoneStore.set(id, el);
+      }
+      if (!el) return;
+      if (action === 1) {
+        el.style.background = abgrToCss(abgr || 0x9922C55E);
+        el.textContent = 'Zone #' + id;
+      } else if (action === 2) {
+        el.style.boxShadow = '0 0 10px ' + abgrToCss(abgr || 0xFFEF4444);
+      } else if (action === 3) {
+        el.style.boxShadow = 'none';
+      }
+    };
+
+    // AudioStream (41/42) — graceful, zero unhandled errors in headless browsers
+    let mpAudioEl = null;
+    globalThis.__saMpAudioPlay = function (url) {
+      try {
+        if (mpAudioEl) { mpAudioEl.pause(); mpAudioEl.src = ''; }
+        mpAudioEl = new Audio();
+        mpAudioEl.crossOrigin = 'anonymous';
+        mpAudioEl.volume = 0.35;
+        mpAudioEl.onerror = () => {};
+        mpAudioEl.src = url;
+        const p = mpAudioEl.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (e) {}
+    };
+    globalThis.__saMpAudioStop = function () {
+      try {
+        if (mpAudioEl) { mpAudioEl.pause(); mpAudioEl.src = ''; mpAudioEl = null; }
+      } catch (e) {}
+    };
+
+    // Bullet Tracers (BulletSync 206)
+    const activeTracers = [];
+    globalThis.__saMpBulletTracer = function (x1, y1, x2, y2, hitType, weaponId) {
+      activeTracers.push({ x1, y1, x2, y2, hitType, weaponId, t0: performance.now() });
+      if (activeTracers.length > 24) activeTracers.shift();
+    };
+    function renderTracers() {
+      if (tracerCtx && activeTracers.length > 0) {
+        if (tracerCanvas.width !== innerWidth || tracerCanvas.height !== innerHeight) {
+          tracerCanvas.width = innerWidth;
+          tracerCanvas.height = innerHeight;
+        }
+        tracerCtx.clearRect(0, 0, tracerCanvas.width, tracerCanvas.height);
+        const now = performance.now();
+        for (let i = activeTracers.length - 1; i >= 0; i--) {
+          const tr = activeTracers[i];
+          const age = now - tr.t0;
+          if (age > 650) { activeTracers.splice(i, 1); continue; }
+          const alpha = Math.max(0, 1 - age / 650);
+          tracerCtx.save();
+          tracerCtx.strokeStyle = tr.hitType === 1
+            ? `rgba(255, 80, 60, ${alpha.toFixed(2)})`
+            : `rgba(255, 224, 102, ${alpha.toFixed(2)})`;
+          tracerCtx.lineWidth = tr.hitType === 1 ? 3 : 2;
+          tracerCtx.beginPath();
+          tracerCtx.moveTo(tr.x1 * tracerCanvas.width, tr.y1 * tracerCanvas.height);
+          tracerCtx.lineTo(tr.x2 * tracerCanvas.width, tr.y2 * tracerCanvas.height);
+          tracerCtx.stroke();
+          tracerCtx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+          tracerCtx.beginPath();
+          tracerCtx.arc(tr.x2 * tracerCanvas.width, tr.y2 * tracerCanvas.height, 4, 0, Math.PI * 2);
+          tracerCtx.fill();
+          tracerCtx.restore();
+        }
+      } else if (tracerCtx && tracerCanvas.width > 0) {
+        tracerCtx.clearRect(0, 0, tracerCanvas.width, tracerCanvas.height);
+      }
+      requestAnimationFrame(renderTracers);
+    }
+    requestAnimationFrame(renderTracers);
 
     // ---- SA-MP Dialog UI (styles 0..5) ----
     let activeDialog = null;
@@ -298,10 +535,7 @@
     mpDialogBtn2.addEventListener('click', () => submitDialog(0));
 
     globalThis.__saMpDialog = function (id, style, title, btn1, btn2, body) {
-      if (id < 0) {
-        closeDialog();
-        return;
-      }
+      if (id < 0) { closeDialog(); return; }
       if (document.pointerLockElement) document.exitPointerLock();
       activeDialog = { id, style, rows: [] };
       dialogSelectedIdx = 0;
@@ -425,7 +659,7 @@
     };
 
     // ---- 3D Text Labels (RPC 36 / 58) ----
-    const mpLabelStore = new Map(); // id -> { el, rgba, text }
+    const mpLabelStore = new Map();
     globalThis.__saMpLabelSet = function (id, rgba, text) {
       let rec = mpLabelStore.get(id);
       if (!rec) {
@@ -444,10 +678,7 @@
     };
     globalThis.__saMpLabelRemove = function (id) {
       const rec = mpLabelStore.get(id);
-      if (rec) {
-        rec.el.remove();
-        mpLabelStore.delete(id);
-      }
+      if (rec) { rec.el.remove(); mpLabelStore.delete(id); }
     };
     globalThis.__saMpLabelsFrame = function (jsonStr) {
       let list;
@@ -475,7 +706,11 @@
       const key = fileType + ':' + checksum;
       if (artworkInFlight.has(key)) return;
       artworkInFlight.add(key);
-      const fetchUrl = mpArtworkProxy + '?url=' + encodeURIComponent(rawUrl);
+      let fetchUrl = mpArtworkProxy + '?url=' + encodeURIComponent(rawUrl);
+      if (relayParam) {
+        fetchUrl += '&max=33554432';
+        if (relayTicket) fetchUrl += '&ticket=' + encodeURIComponent(relayTicket);
+      }
       fetch(fetchUrl)
         .then((res) => {
           if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -503,6 +738,10 @@
         mpSocket.onopen = () => {
           pushLog('[mp] WebSocket open: ' + url);
           Module._SampWebOnWsOpen();
+          // In gtavlc-web Rust relay mode, open proto=cef immediately once game WS is registered in TabRegistry
+          if (mpCefMode === 'rust-proto-cef') {
+            setTimeout(() => ensureCefConnected(0), 150);
+          }
         };
         mpSocket.onmessage = (ev) => {
           if (!(ev.data instanceof ArrayBuffer)) return;
@@ -541,11 +780,113 @@
       if (pid >= 0 && mpCefWsUrl) ensureCefConnected(pid);
     };
 
-    // ---- omp-cef Overlay Manager (compatible with gtavlc-web cef-shim.js) ----
+    // ---- Minimal samp-cef protobuf codec matching gtavlc/web/relay/src/cef.rs 1:1 ----
+    const CEF_PKT = {
+      OPEN_CONNECTION: 0, REQUEST_JOIN: 1, JOIN_RESPONSE: 2,
+      CREATE_BROWSER: 3, DESTROY_BROWSER: 4, HIDE_BROWSER: 6,
+      FOCUS_BROWSER: 7, EMIT_EVENT: 8, BROWSER_CREATED: 9, LOAD_URL: 16,
+    };
+    const pbTextEnc = new TextEncoder();
+    const pbTextDec = new TextDecoder();
+
+    function pbVarint(v) {
+      const out = [];
+      let n = v >>> 0;
+      while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n >>>= 7; }
+      out.push(n);
+      return out;
+    }
+    function pbPrefix(bytes) {
+      const len = pbVarint(bytes.length);
+      const out = new Uint8Array(len.length + bytes.length);
+      out.set(len, 0);
+      out.set(bytes, len.length);
+      return out;
+    }
+    function pbEncodeMsg(fields) {
+      const out = [];
+      for (const f of fields) {
+        if (f.kind === 'varint') {
+          out.push(...pbVarint(f.field << 3), ...pbVarint(f.value));
+        } else if (f.kind === 'bytes') {
+          out.push(...pbVarint((f.field << 3) | 2), ...pbVarint(f.value.length), ...f.value);
+        }
+      }
+      return Uint8Array.from(out);
+    }
+    function pbEncodeFrame(pktId, fields) {
+      const inner = pbPrefix(pbEncodeMsg(fields));
+      return pbPrefix(pbEncodeMsg([
+        { field: 1, kind: 'varint', value: pktId },
+        { field: 2, kind: 'bytes', value: inner },
+      ]));
+    }
+    function pbReadVarint(buf, pos) {
+      let val = 0, shift = 0;
+      while (pos < buf.length) {
+        const b = buf[pos++];
+        if (shift < 32) val |= (b & 0x7f) << shift;
+        shift += 7;
+        if (!(b & 0x80)) return { val: val >>> 0, pos };
+      }
+      return { val: 0, pos: buf.length };
+    }
+    function pbReadBytes(buf, pos) {
+      const l = pbReadVarint(buf, pos);
+      const end = Math.min(buf.length, l.pos + l.val);
+      return { val: buf.subarray(l.pos, end), pos: end };
+    }
+    function pbParseMsg(buf) {
+      const fields = new Map();
+      const repeated = new Map();
+      let pos = 0;
+      while (pos < buf.length) {
+        const k = pbReadVarint(buf, pos);
+        pos = k.pos;
+        const num = k.val >>> 3;
+        const wt = k.val & 7;
+        let v;
+        if (wt === 0) {
+          const r = pbReadVarint(buf, pos);
+          v = r.val; pos = r.pos;
+        } else if (wt === 2) {
+          const r = pbReadBytes(buf, pos);
+          v = r.val; pos = r.pos;
+        } else if (wt === 5) {
+          v = new DataView(buf.buffer, buf.byteOffset + pos, 4).getFloat32(0, true);
+          pos += 4;
+        } else if (wt === 1) {
+          pos += 8; continue;
+        } else {
+          break;
+        }
+        fields.set(num, v);
+        if (!repeated.has(num)) repeated.set(num, []);
+        repeated.get(num).push(v);
+      }
+      return { fields, repeated };
+    }
+    function pbParseFrame(buf) {
+      const outer = pbReadBytes(buf, 0).val;
+      const pkt = pbParseMsg(outer);
+      const pktId = pkt.fields.get(1) || 0;
+      const rawInner = pkt.fields.get(2);
+      const payload = rawInner instanceof Uint8Array ? pbParseMsg(pbReadBytes(rawInner, 0).val) : { fields: new Map(), repeated: new Map() };
+      return { pktId, payload };
+    }
+    function pbDecodeSampArg(bytes) {
+      const m = pbParseMsg(bytes).fields;
+      if (m.has(1) && m.get(1) instanceof Uint8Array) return pbTextDec.decode(m.get(1));
+      if (m.has(2)) return m.get(2);
+      if (m.has(3)) return (m.get(3) | 0);
+      return '';
+    }
+
+    // ---- omp-cef Overlay Manager (supports both Rust relay proto=cef and standalone JSON relay) ----
     let cefSocket = null;
     let cefJoinedPid = -1;
     let cefChatDisabled = false;
-    const cefBrowsers = new Map(); // id -> { iframe, focused, ready, queue }
+    const cefBrowsers = new Map();
 
     function hasFocusedCefBrowser() {
       for (const b of cefBrowsers.values()) {
@@ -558,7 +899,7 @@
       let target = String(rawUrl || '');
       if (target.startsWith('http://cef/')) {
         target = mpCefBase + '/' + target.slice('http://cef/'.length);
-      } else {
+      } else if (!relayParam) {
         const m = /^https?:\/\/[^/]+\/cef\/(.*)$/.exec(target);
         if (m) target = mpCefBase + '/' + m[1];
       }
@@ -567,9 +908,28 @@
       return u.href;
     }
 
-    function sendCefJson(obj) {
-      if (cefSocket && cefSocket.readyState === WebSocket.OPEN) {
-        cefSocket.send(JSON.stringify(obj));
+    function sendCefBrowserCreated(browserId, status) {
+      if (!cefSocket || cefSocket.readyState !== WebSocket.OPEN) return;
+      if (mpCefMode === 'rust-proto-cef') {
+        cefSocket.send(pbEncodeFrame(CEF_PKT.BROWSER_CREATED, [
+          { field: 1, kind: 'varint', value: browserId },
+          { field: 2, kind: 'varint', value: status || 200 },
+        ]));
+      } else {
+        cefSocket.send(JSON.stringify({ type: 'browser_created', browserId, status: status || 200 }));
+      }
+    }
+
+    function sendCefEmit(browserId, name, args) {
+      if (!cefSocket || cefSocket.readyState !== WebSocket.OPEN) return;
+      if (mpCefMode === 'rust-proto-cef') {
+        const payloadStr = JSON.stringify({ browser: browserId, args: Array.isArray(args) ? args : [] });
+        cefSocket.send(pbEncodeFrame(CEF_PKT.EMIT_EVENT, [
+          { field: 1, kind: 'bytes', value: pbTextEnc.encode(name) },
+          { field: 2, kind: 'bytes', value: pbTextEnc.encode(payloadStr) },
+        ]));
+      } else {
+        cefSocket.send(JSON.stringify({ type: 'emit', browserId, name, args }));
       }
     }
 
@@ -646,26 +1006,64 @@
       }
     }
 
+    function handleRustCefBinary(buf) {
+      const { pktId, payload } = pbParseFrame(new Uint8Array(buf));
+      const f = payload.fields;
+      if (pktId === CEF_PKT.OPEN_CONNECTION) {
+        cefSocket.send(pbEncodeFrame(CEF_PKT.REQUEST_JOIN, [{ field: 1, kind: 'varint', value: 256 }]));
+      } else if (pktId === CEF_PKT.JOIN_RESPONSE) {
+        pushLog('[cef] Rust relay proto=cef joined');
+      } else if (pktId === CEF_PKT.CREATE_BROWSER) {
+        const id = (f.get(1) || 0) | 0;
+        const url = f.get(2) instanceof Uint8Array ? pbTextDec.decode(f.get(2)) : '';
+        const focused = Boolean(f.get(4));
+        handleCefCommand('CreateBrowser', [id, url, focused]);
+      } else if (pktId === CEF_PKT.DESTROY_BROWSER) {
+        handleCefCommand('DestroyBrowser', [(f.get(1) || 0) | 0]);
+      } else if (pktId === CEF_PKT.HIDE_BROWSER) {
+        handleCefCommand('SetBrowserVisible', [(f.get(1) || 0) | 0, !Boolean(f.get(2))]);
+      } else if (pktId === CEF_PKT.FOCUS_BROWSER) {
+        handleCefCommand('FocusBrowser', [(f.get(1) || 0) | 0, Boolean(f.get(2))]);
+      } else if (pktId === CEF_PKT.LOAD_URL) {
+        const id = (f.get(1) || 0) | 0;
+        const url = f.get(2) instanceof Uint8Array ? pbTextDec.decode(f.get(2)) : '';
+        handleCefCommand('LoadUrl', [id, url]);
+      } else if (pktId === CEF_PKT.EMIT_EVENT) {
+        const evName = f.get(1) instanceof Uint8Array ? pbTextDec.decode(f.get(1)) : '';
+        const rawArgs = payload.repeated.get(3) || [];
+        const decoded = rawArgs.map((b) => b instanceof Uint8Array ? pbDecodeSampArg(b) : '');
+        deliverCefEvent(null, evName, decoded);
+      }
+    }
+
     function ensureCefConnected(pid) {
+      if (!mpCefWsUrl) return;
+      if (mpCefMode === 'rust-proto-cef') {
+        if (cefSocket && (cefSocket.readyState === WebSocket.OPEN || cefSocket.readyState === WebSocket.CONNECTING)) return;
+        pushLog('[cef] connecting Rust relay proto=cef: ' + mpCefWsUrl);
+        const ws = new WebSocket(mpCefWsUrl);
+        ws.binaryType = 'arraybuffer';
+        cefSocket = ws;
+        ws.onmessage = (ev) => {
+          if (ev.data instanceof ArrayBuffer) handleRustCefBinary(ev.data);
+        };
+        ws.onerror = () => pushLog('[cef] Rust relay proto=cef error');
+        return;
+      }
       if (cefSocket && cefJoinedPid === pid) return;
       cefJoinedPid = pid;
       if (cefSocket) { try { cefSocket.close(); } catch (e) {} }
       pushLog('[cef] connecting ' + mpCefWsUrl + ' for playerid=' + pid);
       const ws = new WebSocket(mpCefWsUrl);
       cefSocket = ws;
-      ws.onopen = () => sendCefJson({ type: 'join', playerid: pid });
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'join', playerid: pid }));
       ws.onmessage = (ev) => {
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
-        if (msg.type === 'ready') {
-          pushLog('[cef] omp-cef ready for playerid=' + msg.playerid);
-        } else if (msg.type === 'command') {
-          handleCefCommand(msg.name, msg.args || []);
-        } else if (msg.type === 'event') {
-          deliverCefEvent(msg.browserId, msg.name, msg.args || []);
-        } else if (msg.type === 'closed') {
-          pushLog('[cef] closed: ' + (msg.reason || ''));
-        }
+        if (msg.type === 'ready') pushLog('[cef] omp-cef ready for playerid=' + msg.playerid);
+        else if (msg.type === 'command') handleCefCommand(msg.name, msg.args || []);
+        else if (msg.type === 'event') deliverCefEvent(msg.browserId, msg.name, msg.args || []);
+        else if (msg.type === 'closed') pushLog('[cef] closed: ' + (msg.reason || ''));
       };
       ws.onerror = () => pushLog('[cef] WebSocket error');
     }
@@ -699,7 +1097,7 @@
           matchedEntry.iframe.contentWindow.postMessage(matchedEntry.queue.shift(), '*');
         }
       } else if (d.type === 'status') {
-        sendCefJson({ type: 'browser_created', browserId: matchedId, status: d.status || 200 });
+        sendCefBrowserCreated(matchedId, d.status || 200);
       } else if (d.type === 'emit' && typeof d.name === 'string') {
         let browserId = matchedId;
         let args = [];
@@ -718,7 +1116,7 @@
         } else if (Array.isArray(d.args)) {
           args = d.args;
         }
-        sendCefJson({ type: 'emit', browserId, name: d.name, args });
+        sendCefEmit(browserId, d.name, args);
       } else if (d.type === 'token' && typeof d.key === 'string') {
         try {
           if (d.value === null || d.value === undefined) localStorage.removeItem('gtavlc_cef_tok_' + d.key);
@@ -730,6 +1128,18 @@
     globalThis.__saMpSendChat = function (msg) {
       if (!msg || !Module.ccall) return;
       Module.ccall('SampWebSendChat', null, ['string'], [msg]);
+    };
+    globalThis.__saMpDebug = function () {
+      if (!Module._SampWebGetDebugState) return null;
+      try { return JSON.parse(UTF8ToString(Module._SampWebGetDebugState())); } catch { return null; }
+    };
+    globalThis.__saMpFireShot = function (hitType, hitId, hx, hy, hz, weaponId, damage) {
+      if (!Module._SampWebFireShot) return;
+      Module._SampWebFireShot(hitType || 0, hitId ?? 65535, hx || 0, hy || 0, hz || 0, weaponId || 24, damage || 0);
+    };
+    globalThis.__saMpMoveLocal = function (dx, dy, dz) {
+      if (!Module._SampWebMoveLocal) return;
+      Module._SampWebMoveLocal(dx || 0, dy || 0, dz || 0);
     };
 
     let chatOpen = false;
@@ -748,28 +1158,19 @@
       if (!mpWsUrl) return;
       if (activeDialog) {
         e.stopPropagation();
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          submitDialog(1);
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          submitDialog(0);
-        }
+        if (e.key === 'Enter') { e.preventDefault(); submitDialog(1); }
+        else if (e.key === 'Escape') { e.preventDefault(); submitDialog(0); }
         return;
       }
-      if (hasFocusedCefBrowser()) {
-        return;
-      }
+      if (hasFocusedCefBrowser()) return;
       if (!chatOpen && !cefChatDisabled && (e.key === 't' || e.key === 'T') && document.activeElement !== mpChatInput) {
         e.preventDefault();
         e.stopPropagation();
         setChatOpen(true);
       } else if (chatOpen) {
         e.stopPropagation();
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setChatOpen(false);
-        } else if (e.key === 'Enter') {
+        if (e.key === 'Escape') { e.preventDefault(); setChatOpen(false); }
+        else if (e.key === 'Enter') {
           e.preventDefault();
           const txt = mpChatInput.value.trim();
           setChatOpen(false);
@@ -844,9 +1245,10 @@
           addRunDependency('sa_webfs_init');
           (async () => {
             try {
-              const fs = new SaWebFS(params.get('assets') || '/assets');
+              const fs = new SaWebFS(params.get('assets') || '/assets', { cdnOrigin: params.get('cdn') || '' });
               await fs.init();
               globalThis.__saWebFS = fs;
+              fs.prefetchStartup(['.dat', '.ide', '.ipl', '.cfg']);
               overlayMsg.textContent =
                 'Ready (' + fs.entries.length + ' files indexed, cache: ' + fs.store.mode.toUpperCase() + '). Click to unlock WebAudio & launch.';
               startBtn.disabled = false;

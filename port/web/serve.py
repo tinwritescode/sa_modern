@@ -61,13 +61,13 @@ def make_handler(
     public_dir: str = None,
     artwork_host: str = "127.0.0.1",
     artwork_port: int = 0,
+    cdn_origin: str = "",
 ):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
 
-        def _send_file(self, full_path: str):
-            size = os.path.getsize(full_path)
+        def _send_file(self, full_path: str, immutable: bool = False):
             ctype, _ = mimetypes.guess_type(full_path)
             if full_path.endswith(".wasm"):
                 ctype = "application/wasm"
@@ -78,6 +78,7 @@ def make_handler(
 
             rng = self.headers.get("Range")
             if rng and rng.startswith("bytes="):
+                size = os.path.getsize(full_path)
                 spec = rng[6:].split(",")[0].strip()
                 s_str, e_str = spec.split("-", 1)
                 start = int(s_str) if s_str else 0
@@ -94,7 +95,8 @@ def make_handler(
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.send_header("Content-Length", str(length))
-                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "public, max-age=3600")
+                self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 with open(full_path, "rb") as f:
                     f.seek(start)
@@ -107,12 +109,30 @@ def make_handler(
                         rem -= len(chunk)
                 return
 
+            # Serve pre-compressed .br / .gz sidecars when client advertises Accept-Encoding
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+            serve_path = full_path
+            encoding = None
+            if "br" in ae and os.path.isfile(full_path + ".br"):
+                serve_path = full_path + ".br"
+                encoding = "br"
+            elif "gzip" in ae and os.path.isfile(full_path + ".gz"):
+                serve_path = full_path + ".gz"
+                encoding = "gzip"
+
+            size = os.path.getsize(serve_path)
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(size))
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
+                self.send_header("Vary", "Accept-Encoding")
+            if immutable:
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            with open(full_path, "rb") as f:
+            with open(serve_path, "rb") as f:
                 while True:
                     chunk = f.read(262144)
                     if not chunk:
@@ -166,10 +186,15 @@ def make_handler(
                 return
 
             if path.startswith("/assets/"):
+                if cdn_origin:
+                    self.send_response(301)
+                    self.send_header("Location", cdn_origin.rstrip("/") + path[len("/assets"):])
+                    self.end_headers()
+                    return
                 rel = os.path.normpath(path[len("/assets/"):]).lstrip("/")
                 full = os.path.join(assets_dir, rel)
                 if os.path.commonpath([assets_dir, full]) == assets_dir and os.path.isfile(full):
-                    self._send_file(full)
+                    self._send_file(full, immutable=True)
                     return
                 if not public_dir:
                     self.send_error(404)
@@ -207,6 +232,7 @@ def main():
     ap.add_argument("--public-dir", default="", help="Optional static public root (serves /cef/, /skins/, /logo.png, etc.)")
     ap.add_argument("--artwork-host", default="127.0.0.1", help="Upstream open.mp 0.3.DL artwork HTTP host")
     ap.add_argument("--artwork-port", type=int, default=0, help="Upstream open.mp 0.3.DL artwork HTTP port (0 disables /artwork)")
+    ap.add_argument("--cdn-origin", default="", help="Optional CDN origin to 301-redirect immutable /assets/* requests")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--include-streams", action="store_true")
     args = ap.parse_args()
@@ -225,6 +251,7 @@ def main():
             build_dir, web_dir, assets_dir, manifest,
             cef_dir=cef_dir, public_dir=public_dir,
             artwork_host=args.artwork_host, artwork_port=args.artwork_port,
+            cdn_origin=args.cdn_origin,
         ),
     )
     print(f"SERVING http://127.0.0.1:{port}/gta_sa.html (manifest {len(manifest)} bytes)", flush=True)

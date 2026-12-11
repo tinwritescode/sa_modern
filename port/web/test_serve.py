@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Self-check for port/web/serve.py (manifest indexing, HTTP 206 Range, 416, and /favicon.ico)."""
+import gzip
 import json
 import os
 import tempfile
@@ -9,6 +10,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
+import pack_assets
 import serve
 
 
@@ -64,6 +66,27 @@ class ServeRangeTests(unittest.TestCase):
 
         with urllib.request.urlopen(f"{base}/favicon.ico") as r:
             self.assertEqual(r.status, 204)
+
+    def test_pack_and_gzip_negotiation(self):
+        manifest = pack_assets.build_pack_manifest(self.assets_dir, cdn_origin="https://cdn.example.test")
+        self.assertEqual(manifest["cdnOrigin"], "https://cdn.example.test")
+        self.assertTrue(len(manifest["version"]) == 12)
+        self.assertEqual(manifest["files"][0]["p"], "models/gta3.img")
+        self.assertTrue(len(manifest["files"][0]["h"]) == 10)
+
+        wasm_path = os.path.join(self.build_dir, "gta_sa.wasm")
+        raw = b"\x00asm\x01\x00\x00\x00" * 128
+        with open(wasm_path, "wb") as f:
+            f.write(raw)
+        stats = pack_assets.compress_file(wasm_path, write_gz=True, write_br=False)
+        self.assertLess(stats["gz"], stats["raw"])
+
+        base = f"http://127.0.0.1:{self.port}"
+        req = urllib.request.Request(f"{base}/gta_sa.wasm", headers={"Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Encoding"), "gzip")
+            self.assertEqual(gzip.decompress(r.read()), raw)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,10 @@ constexpr uint8_t ID_CONNECTION_BANNED = 36;
 constexpr uint8_t ID_INVALID_PASSWORD = 37;
 constexpr uint8_t ID_TIMESTAMP = 40;
 constexpr uint8_t ID_VEHICLE_SYNC = 200;
+constexpr uint8_t ID_AIM_SYNC = 203;
+constexpr uint8_t ID_BULLET_SYNC = 206;
 constexpr uint8_t ID_PLAYER_SYNC = 207;
+constexpr uint8_t ID_PASSENGER_SYNC = 211;
 
 // RakNet 3.62 (RAKNET_LEGACY) reliability enum (+6 offset)
 constexpr uint8_t REL_UNRELIABLE = 6;
@@ -46,12 +49,22 @@ constexpr uint32_t SAMP_NETGAME_VERSION_03DL = 4062;  // SA-MP 0.3.DL-R1
 // SA-MP / open.mp RPC IDs
 constexpr uint8_t RPC_SET_PLAYER_POS = 12;
 constexpr uint8_t RPC_SET_PLAYER_POS_FINDZ = 13;
+constexpr uint8_t RPC_SET_PLAYER_HEALTH = 14;
+constexpr uint8_t RPC_TOGGLE_CONTROLLABLE = 15;
 constexpr uint8_t RPC_SET_PLAYER_FACING_ANGLE = 19;
+constexpr uint8_t RPC_RESET_WEAPONS = 21;
+constexpr uint8_t RPC_GIVE_WEAPON = 22;
+constexpr uint8_t RPC_SET_VEHICLE_PARAMS = 24;
 constexpr uint8_t RPC_CLIENT_JOIN = 25;
 constexpr uint8_t RPC_ENTER_VEHICLE = 26;
 constexpr uint8_t RPC_SET_PLAYER_TIME = 29;
 constexpr uint8_t RPC_WORLD_PLAYER_ADD = 32;
 constexpr uint8_t RPC_SHOW_TEXT_LABEL = 36;
+constexpr uint8_t RPC_DISABLE_CHECKPOINT = 37;
+constexpr uint8_t RPC_SET_RACE_CHECKPOINT = 38;
+constexpr uint8_t RPC_DISABLE_RACE_CHECKPOINT = 39;
+constexpr uint8_t RPC_PLAY_AUDIO_STREAM = 41;
+constexpr uint8_t RPC_STOP_AUDIO_STREAM = 42;
 constexpr uint8_t RPC_REMOVE_BUILDING = 43;
 constexpr uint8_t RPC_CREATE_OBJECT = 44;
 constexpr uint8_t RPC_SET_OBJECT_POS = 45;
@@ -59,24 +72,50 @@ constexpr uint8_t RPC_SET_OBJECT_ROT = 46;
 constexpr uint8_t RPC_DESTROY_OBJECT = 47;
 constexpr uint8_t RPC_COMMAND = 50;
 constexpr uint8_t RPC_SPAWN = 52;
+constexpr uint8_t RPC_SET_MAP_ICON = 56;
 constexpr uint8_t RPC_HIDE_TEXT_LABEL = 58;
 constexpr uint8_t RPC_SHOW_DIALOG = 61;
 constexpr uint8_t RPC_DIALOG_RESPONSE = 62;
 constexpr uint8_t RPC_DESTROY_PICKUP = 63;
+constexpr uint8_t RPC_SET_PLAYER_ARMOUR = 66;
+constexpr uint8_t RPC_SET_ARMED_WEAPON = 67;
 constexpr uint8_t RPC_SET_SPAWN_INFO = 68;
 constexpr uint8_t RPC_PUT_PLAYER_IN_VEHICLE = 70;
+constexpr uint8_t RPC_REMOVE_FROM_VEHICLE = 71;
+constexpr uint8_t RPC_GAME_TEXT = 73;
+constexpr uint8_t RPC_ATTACH_OBJECT_TO_PLAYER = 75;
 constexpr uint8_t RPC_INTERPOLATE_CAMERA = 82;
+constexpr uint8_t RPC_SET_OBJECT_MATERIAL = 84;
+constexpr uint8_t RPC_STOP_FLASH_GANG_ZONE = 85;
+constexpr uint8_t RPC_APPLY_ANIMATION = 86;
+constexpr uint8_t RPC_CLEAR_ANIMATIONS = 87;
+constexpr uint8_t RPC_SET_SPECIAL_ACTION = 88;
 constexpr uint8_t RPC_CLIENT_MESSAGE = 93;
 constexpr uint8_t RPC_SET_WORLD_TIME = 94;
 constexpr uint8_t RPC_CREATE_PICKUP = 95;
+constexpr uint8_t RPC_MOVE_OBJECT = 99;
 constexpr uint8_t RPC_CHAT = 101;
+constexpr uint8_t RPC_CLIENT_CHECK = 103;
+constexpr uint8_t RPC_TEXTDRAW_SET_STRING = 105;
+constexpr uint8_t RPC_VEHICLE_DAMAGE_STATUS = 106;
+constexpr uint8_t RPC_SET_CHECKPOINT = 107;
+constexpr uint8_t RPC_SHOW_GANG_ZONE = 108;
+constexpr uint8_t RPC_SET_ATTACHED_OBJECT = 113;
+constexpr uint8_t RPC_GIVE_TAKE_DAMAGE = 115;
+constexpr uint8_t RPC_HIDE_GANG_ZONE = 120;
+constexpr uint8_t RPC_FLASH_GANG_ZONE = 121;
+constexpr uint8_t RPC_STOP_OBJECT = 122;
 constexpr uint8_t RPC_TOGGLE_SPECTATING = 124;
 constexpr uint8_t RPC_REQUEST_CLASS = 128;
 constexpr uint8_t RPC_REQUEST_SPAWN = 129;
 constexpr uint8_t RPC_PICKED_UP_PICKUP = 131;
+constexpr uint8_t RPC_SHOW_TEXTDRAW = 134;
+constexpr uint8_t RPC_HIDE_TEXTDRAW = 135;
 constexpr uint8_t RPC_SERVER_JOIN = 137;
 constexpr uint8_t RPC_SERVER_QUIT = 138;
 constexpr uint8_t RPC_INIT_GAME = 139;
+constexpr uint8_t RPC_REMOVE_MAP_ICON = 144;
+constexpr uint8_t RPC_SET_VEHICLE_HEALTH = 147;
 constexpr uint8_t RPC_SET_WEATHER = 152;
 constexpr uint8_t RPC_SET_PLAYER_SKIN = 153;
 constexpr uint8_t RPC_EXIT_VEHICLE = 154;
@@ -88,6 +127,10 @@ constexpr uint8_t RPC_SET_CAMERA_BEHIND = 162;
 constexpr uint8_t RPC_WORLD_PLAYER_REMOVE = 163;
 constexpr uint8_t RPC_WORLD_VEHICLE_ADD = 164;
 constexpr uint8_t RPC_WORLD_VEHICLE_REMOVE = 165;
+constexpr uint8_t RPC_SHOW_ACTOR = 171;
+constexpr uint8_t RPC_HIDE_ACTOR = 172;
+constexpr uint8_t RPC_APPLY_ACTOR_ANIM = 173;
+constexpr uint8_t RPC_CLEAR_ACTOR_ANIM = 174;
 constexpr uint8_t RPC_MODEL_REQUEST = 179;
 constexpr uint8_t RPC_REQUEST_DFF = 181;
 constexpr uint8_t RPC_REQUEST_TXD = 182;
@@ -591,8 +634,17 @@ void RakNetClient::handleInternalMessage(const uint8_t *data, size_t bitLen, uin
     case ID_VEHICLE_SYNC:
         handleVehicleSync(data, bitLen, nowMs);
         return;
+    case ID_AIM_SYNC:
+        handleAimSync(data, bitLen, nowMs);
+        return;
+    case ID_BULLET_SYNC:
+        handleBulletSync(data, bitLen, nowMs);
+        return;
     case ID_PLAYER_SYNC:
         handleFootSync(data, bitLen, nowMs);
+        return;
+    case ID_PASSENGER_SYNC:
+        handlePassengerSync(data, bitLen, nowMs);
         return;
     case ID_DISCONNECTION_NOTIFICATION:
     case ID_CONNECTION_LOST:
@@ -974,11 +1026,48 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
     }
     case RPC_CREATE_OBJECT: {
         WorldObject obj;
+        uint8_t noCamCol = 0;
         if (bs.read(obj.id) && bs.read(obj.modelId) &&
             bs.read(obj.pos[0]) && bs.read(obj.pos[1]) && bs.read(obj.pos[2]) &&
             bs.read(obj.rot[0]) && bs.read(obj.rot[1]) && bs.read(obj.rot[2]) &&
             bs.read(obj.drawDistance)) {
+            if (bs.read(noCamCol) && bs.read(obj.attachVehicleId) && bs.read(obj.attachObjectId)) {
+                if (obj.attachVehicleId != 0xFFFF || obj.attachObjectId != 0xFFFF) {
+                    uint8_t syncRot = 0;
+                    if (bs.read(obj.attachOffset[0]) && bs.read(obj.attachOffset[1]) && bs.read(obj.attachOffset[2]) &&
+                        bs.read(obj.attachRot[0]) && bs.read(obj.attachRot[1]) && bs.read(obj.attachRot[2]) &&
+                        bs.read(syncRot)) {
+                        obj.attachSyncRot = (syncRot != 0);
+                    }
+                }
+            }
             if (cb_.onObjectCreate) cb_.onObjectCreate(obj);
+            uint8_t matCount = 0;
+            if (bs.read(matCount)) {
+                for (uint8_t i = 0; i < matCount && i < 16; ++i) {
+                    ObjectMaterial m;
+                    m.objectId = obj.id;
+                    if (!bs.read(m.type) || !bs.read(m.slot)) break;
+                    if (m.type == 1) {
+                        if (bs.read(m.modelId) && bs.readDynStr8(m.txdName) &&
+                            bs.readDynStr8(m.texName) && bs.read(m.colorAbgr)) {
+                            if (cb_.onSetObjectMaterial) cb_.onSetObjectMaterial(m);
+                        } else break;
+                    } else if (m.type == 2) {
+                        uint8_t matSz = 0, fontSz = 0, bold = 0, align = 0;
+                        uint32_t fontCol = 0, bgCol = 0;
+                        std::string fontName;
+                        if (bs.read(matSz) && bs.readDynStr8(fontName) && bs.read(fontSz) &&
+                            bs.read(bold) && bs.read(fontCol) && bs.read(bgCol) &&
+                            bs.read(align) && bs.readCompressedStr(m.text)) {
+                            m.colorAbgr = fontCol;
+                            if (cb_.onSetObjectMaterial) cb_.onSetObjectMaterial(m);
+                        } else break;
+                    } else {
+                        break;
+                    }
+                }
+            }
         }
         return;
     }
@@ -1034,6 +1123,305 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
         if (bs.read(id) && cb_.onPickupDestroy) cb_.onPickupDestroy(id);
         return;
     }
+    case RPC_SET_CHECKPOINT: {
+        float x = 0, y = 0, z = 0, sz = 3.0f;
+        if (bs.read(x) && bs.read(y) && bs.read(z) && bs.read(sz) && cb_.onSetCheckpoint) {
+            cb_.onSetCheckpoint(x, y, z, sz);
+        }
+        return;
+    }
+    case RPC_DISABLE_CHECKPOINT:
+        if (cb_.onDisableCheckpoint) cb_.onDisableCheckpoint();
+        return;
+    case RPC_SET_RACE_CHECKPOINT: {
+        uint8_t type = 0;
+        float x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, sz = 3.0f;
+        if (bs.read(type) && bs.read(x) && bs.read(y) && bs.read(z) &&
+            bs.read(nx) && bs.read(ny) && bs.read(nz) && bs.read(sz) && cb_.onSetRaceCheckpoint) {
+            cb_.onSetRaceCheckpoint(type, x, y, z, nx, ny, nz, sz);
+        }
+        return;
+    }
+    case RPC_DISABLE_RACE_CHECKPOINT:
+        if (cb_.onDisableRaceCheckpoint) cb_.onDisableRaceCheckpoint();
+        return;
+    case RPC_TOGGLE_CONTROLLABLE: {
+        uint8_t en = 1;
+        if (bs.read(en) && cb_.onToggleControllable) cb_.onToggleControllable(en != 0);
+        return;
+    }
+    case RPC_SET_PLAYER_HEALTH: {
+        float hp = 100.0f;
+        if (bs.read(hp) && cb_.onSetPlayerHealth) cb_.onSetPlayerHealth(hp);
+        return;
+    }
+    case RPC_SET_PLAYER_ARMOUR: {
+        float ar = 0.0f;
+        if (bs.read(ar) && cb_.onSetPlayerArmour) cb_.onSetPlayerArmour(ar);
+        return;
+    }
+    case RPC_SET_VEHICLE_HEALTH: {
+        uint16_t vid = 0;
+        float hp = 1000.0f;
+        if (bs.read(vid) && bs.read(hp)) {
+            auto it = vehicles_.find(vid);
+            if (it != vehicles_.end()) it->second.health = hp;
+            if (cb_.onSetVehicleHealth) cb_.onSetVehicleHealth(vid, hp);
+        }
+        return;
+    }
+    case RPC_REMOVE_FROM_VEHICLE:
+        if (cb_.onRemoveFromVehicle) cb_.onRemoveFromVehicle();
+        return;
+    case RPC_SET_VEHICLE_PARAMS: {
+        VehicleParams p;
+        if (bs.read(p.vehicleId) && bs.read(p.engine) && bs.read(p.lights) && bs.read(p.alarm) &&
+            bs.read(p.doors) && bs.read(p.bonnet) && bs.read(p.boot) && bs.read(p.objective)) {
+            bs.read(p.siren);
+            bs.read(p.doorDriver); bs.read(p.doorPassenger); bs.read(p.doorBackLeft); bs.read(p.doorBackRight);
+            bs.read(p.windowDriver); bs.read(p.windowPassenger); bs.read(p.windowBackLeft); bs.read(p.windowBackRight);
+            if (cb_.onSetVehicleParams) cb_.onSetVehicleParams(p);
+        }
+        return;
+    }
+    case RPC_GAME_TEXT: {
+        uint32_t style = 0, timeMs = 3000;
+        std::string txt;
+        if (bs.read(style) && bs.read(timeMs) && bs.readDynStr32(txt) && cb_.onGameText) {
+            cb_.onGameText(style, timeMs, txt);
+        }
+        return;
+    }
+    case RPC_APPLY_ANIMATION: {
+        AnimRequest a;
+        if (bs.read(a.entityId) && bs.readDynStr8(a.lib) && bs.readDynStr8(a.name) &&
+            bs.read(a.delta) && bs.readBit(a.loop) && bs.readBit(a.lockX) &&
+            bs.readBit(a.lockY) && bs.readBit(a.freeze) && bs.read(a.timeMs)) {
+            if (cb_.onApplyAnimation) cb_.onApplyAnimation(a);
+        }
+        return;
+    }
+    case RPC_CLEAR_ANIMATIONS: {
+        uint16_t pid = 0;
+        if (bs.read(pid) && cb_.onClearAnimations) cb_.onClearAnimations(pid);
+        return;
+    }
+    case RPC_SET_SPECIAL_ACTION: {
+        uint8_t act = 0;
+        if (bs.read(act) && cb_.onSetSpecialAction) cb_.onSetSpecialAction(act);
+        return;
+    }
+    case RPC_MOVE_OBJECT: {
+        ObjectMoveData mv;
+        if (bs.read(mv.objectId) &&
+            bs.read(mv.curPos[0]) && bs.read(mv.curPos[1]) && bs.read(mv.curPos[2]) &&
+            bs.read(mv.targetPos[0]) && bs.read(mv.targetPos[1]) && bs.read(mv.targetPos[2]) &&
+            bs.read(mv.speed)) {
+            bs.read(mv.targetRot[0]); bs.read(mv.targetRot[1]); bs.read(mv.targetRot[2]);
+            if (cb_.onMoveObject) cb_.onMoveObject(mv);
+        }
+        return;
+    }
+    case RPC_STOP_OBJECT: {
+        uint16_t id = 0;
+        if (bs.read(id) && cb_.onStopObject) cb_.onStopObject(id);
+        return;
+    }
+    case RPC_SET_OBJECT_MATERIAL: {
+        ObjectMaterial m;
+        if (bs.read(m.objectId) && bs.read(m.type) && bs.read(m.slot)) {
+            if (m.type == 1) {
+                if (bs.read(m.modelId) && bs.readDynStr8(m.txdName) && bs.readDynStr8(m.texName) && bs.read(m.colorAbgr)) {
+                    if (cb_.onSetObjectMaterial) cb_.onSetObjectMaterial(m);
+                }
+            } else if (m.type == 2) {
+                uint8_t matSz = 0, fontSz = 0, bold = 0, align = 0;
+                uint32_t fontCol = 0, bgCol = 0;
+                std::string fontName;
+                if (bs.read(matSz) && bs.readDynStr8(fontName) && bs.read(fontSz) && bs.read(bold) &&
+                    bs.read(fontCol) && bs.read(bgCol) && bs.read(align) && bs.readCompressedStr(m.text)) {
+                    m.colorAbgr = fontCol;
+                    if (cb_.onSetObjectMaterial) cb_.onSetObjectMaterial(m);
+                }
+            }
+        }
+        return;
+    }
+    case RPC_ATTACH_OBJECT_TO_PLAYER: {
+        uint16_t oid = 0, pid = 0;
+        float ox = 0, oy = 0, oz = 0, rx = 0, ry = 0, rz = 0;
+        if (bs.read(oid) && bs.read(pid) &&
+            bs.read(ox) && bs.read(oy) && bs.read(oz) &&
+            bs.read(rx) && bs.read(ry) && bs.read(rz) && cb_.onAttachObjectToPlayer) {
+            cb_.onAttachObjectToPlayer(oid, pid, ox, oy, oz, rx, ry, rz);
+        }
+        return;
+    }
+    case RPC_SHOW_ACTOR: {
+        WorldActor a;
+        uint32_t customSkin = 0;
+        uint8_t inv = 1;
+        bool ok = bs.read(a.id) && bs.read(a.skin);
+        if (ok && useDL_) ok = bs.read(customSkin);
+        if (ok && bs.read(a.pos[0]) && bs.read(a.pos[1]) && bs.read(a.pos[2]) &&
+            bs.read(a.angle) && bs.read(a.health)) {
+            bs.read(inv);
+            a.invulnerable = (inv != 0);
+            if (useDL_ && customSkin != 0) a.skin = customSkin;
+            if (cb_.onActorShow) cb_.onActorShow(a);
+        }
+        return;
+    }
+    case RPC_HIDE_ACTOR: {
+        uint16_t id = 0;
+        if (bs.read(id) && cb_.onActorHide) cb_.onActorHide(id);
+        return;
+    }
+    case RPC_APPLY_ACTOR_ANIM: {
+        AnimRequest a;
+        if (bs.read(a.entityId) && bs.readDynStr8(a.lib) && bs.readDynStr8(a.name) &&
+            bs.read(a.delta) && bs.readBit(a.loop) && bs.readBit(a.lockX) &&
+            bs.readBit(a.lockY) && bs.readBit(a.freeze) && bs.read(a.timeMs)) {
+            if (cb_.onActorApplyAnim) cb_.onActorApplyAnim(a);
+        }
+        return;
+    }
+    case RPC_CLEAR_ACTOR_ANIM: {
+        uint16_t id = 0;
+        if (bs.read(id) && cb_.onActorClearAnim) cb_.onActorClearAnim(id);
+        return;
+    }
+    case RPC_SET_ATTACHED_OBJECT: {
+        AttachedObjectInfo ao;
+        if (bs.read(ao.playerId) && bs.read(ao.index) && bs.readBit(ao.create)) {
+            if (ao.create) {
+                if (!bs.read(ao.modelId) || !bs.read(ao.bone) ||
+                    !bs.read(ao.offset[0]) || !bs.read(ao.offset[1]) || !bs.read(ao.offset[2]) ||
+                    !bs.read(ao.rot[0]) || !bs.read(ao.rot[1]) || !bs.read(ao.rot[2]) ||
+                    !bs.read(ao.scale[0]) || !bs.read(ao.scale[1]) || !bs.read(ao.scale[2])) {
+                    return;
+                }
+                bs.read(ao.color1);
+                bs.read(ao.color2);
+            }
+            if (cb_.onAttachedObject) cb_.onAttachedObject(ao);
+        }
+        return;
+    }
+    case RPC_CLIENT_CHECK: {
+        uint8_t type = 0;
+        uint32_t addr = 0;
+        uint16_t offset = 0, count = 0;
+        if (bs.read(type) && bs.read(addr) && bs.read(offset) && bs.read(count)) {
+            if (cb_.onClientCheck) {
+                cb_.onClientCheck(type, addr, offset, count);
+            } else {
+                // Default Nex-AC compatible clean response (type 0x48/0x05/0x46 -> 0 clean flags)
+                sendClientCheckResponse(type, addr, 0);
+            }
+        }
+        return;
+    }
+    case RPC_GIVE_WEAPON: {
+        uint32_t wep = 0, ammo = 0;
+        if (bs.read(wep) && bs.read(ammo) && cb_.onGiveWeapon) cb_.onGiveWeapon(wep, ammo);
+        return;
+    }
+    case RPC_RESET_WEAPONS:
+        if (cb_.onResetWeapons) cb_.onResetWeapons();
+        return;
+    case RPC_SET_ARMED_WEAPON: {
+        uint32_t wep = 0;
+        if (bs.read(wep) && cb_.onSetArmedWeapon) cb_.onSetArmedWeapon(wep);
+        return;
+    }
+    case RPC_PLAY_AUDIO_STREAM: {
+        std::string url;
+        float x = 0, y = 0, z = 0, dist = 50.0f;
+        uint8_t usePos = 0;
+        if (bs.readDynStr8(url)) {
+            bs.read(x); bs.read(y); bs.read(z); bs.read(dist); bs.read(usePos);
+            if (cb_.onPlayAudioStream) cb_.onPlayAudioStream(url, x, y, z, dist, usePos != 0);
+        }
+        return;
+    }
+    case RPC_STOP_AUDIO_STREAM:
+        if (cb_.onStopAudioStream) cb_.onStopAudioStream();
+        return;
+    case RPC_VEHICLE_DAMAGE_STATUS: {
+        VehicleDamage dmg;
+        if (bs.read(dmg.vehicleId) && bs.read(dmg.panels) && bs.read(dmg.doors) &&
+            bs.read(dmg.lights) && bs.read(dmg.tyres) && cb_.onVehicleDamageStatus) {
+            cb_.onVehicleDamageStatus(dmg);
+        }
+        return;
+    }
+    case RPC_SHOW_GANG_ZONE: {
+        GangZoneInfo gz;
+        if (bs.read(gz.id) && bs.read(gz.minX) && bs.read(gz.minY) &&
+            bs.read(gz.maxX) && bs.read(gz.maxY) && bs.read(gz.colorAbgr) && cb_.onGangZoneShow) {
+            cb_.onGangZoneShow(gz);
+        }
+        return;
+    }
+    case RPC_HIDE_GANG_ZONE: {
+        int16_t id = 0;
+        if (bs.read(id) && cb_.onGangZoneHide) cb_.onGangZoneHide(id);
+        return;
+    }
+    case RPC_FLASH_GANG_ZONE: {
+        int16_t id = 0;
+        uint32_t col = 0;
+        if (bs.read(id) && bs.read(col) && cb_.onGangZoneFlash) cb_.onGangZoneFlash(id, col);
+        return;
+    }
+    case RPC_STOP_FLASH_GANG_ZONE: {
+        int16_t id = 0;
+        if (bs.read(id) && cb_.onGangZoneStopFlash) cb_.onGangZoneStopFlash(id);
+        return;
+    }
+    case RPC_SET_MAP_ICON: {
+        MapIconInfo ic;
+        if (bs.read(ic.id) && bs.read(ic.pos[0]) && bs.read(ic.pos[1]) && bs.read(ic.pos[2]) &&
+            bs.read(ic.type) && bs.read(ic.colorRgba)) {
+            bs.read(ic.style);
+            if (cb_.onMapIconSet) cb_.onMapIconSet(ic);
+        }
+        return;
+    }
+    case RPC_REMOVE_MAP_ICON: {
+        uint8_t id = 0;
+        if (bs.read(id) && cb_.onMapIconRemove) cb_.onMapIconRemove(id);
+        return;
+    }
+    case RPC_SHOW_TEXTDRAW: {
+        TextDrawInfo td;
+        if (bs.read(td.id) && bs.read(td.flags) &&
+            bs.read(td.letterX) && bs.read(td.letterY) && bs.read(td.letterColorAbgr) &&
+            bs.read(td.textSizeX) && bs.read(td.textSizeY) && bs.read(td.boxColorAbgr) &&
+            bs.read(td.shadow) && bs.read(td.outline) && bs.read(td.bgColorAbgr) &&
+            bs.read(td.style) && bs.read(td.selectable) &&
+            bs.read(td.posX) && bs.read(td.posY) && bs.read(td.model) &&
+            bs.read(td.rot[0]) && bs.read(td.rot[1]) && bs.read(td.rot[2]) &&
+            bs.read(td.zoom) && bs.read(td.color1) && bs.read(td.color2) &&
+            bs.readDynStr16(td.text) && cb_.onTextDrawShow) {
+            cb_.onTextDrawShow(td);
+        }
+        return;
+    }
+    case RPC_HIDE_TEXTDRAW: {
+        uint16_t id = 0;
+        if (bs.read(id) && cb_.onTextDrawHide) cb_.onTextDrawHide(id);
+        return;
+    }
+    case RPC_TEXTDRAW_SET_STRING: {
+        uint16_t id = 0;
+        std::string txt;
+        if (bs.read(id) && bs.readDynStr16(txt) && cb_.onTextDrawSetString) {
+            cb_.onTextDrawSetString(id, txt);
+        }
+        return;
+    }
     default:
         if (cb_.onUnhandledRpc) cb_.onUnhandledRpc(rpcId);
         return;
@@ -1066,12 +1454,30 @@ void RakNetClient::handleFootSync(const uint8_t *data, size_t bitLen, uint32_t n
     float vx = 0, vy = 0, vz = 0;
     if (!bs.readCompressedVec3(vx, vy, vz)) return;
 
+    // Optional surfing + animation tail (open.mp PlayerFootSync::write)
+    bool hasSurf = false;
+    if (bs.readBit(hasSurf) && hasSurf) {
+        uint16_t surfId = 0;
+        float sx = 0, sy = 0, sz = 0;
+        bs.read(surfId); bs.read(sx); bs.read(sy); bs.read(sz);
+    }
+    uint16_t animId = 0, animFlags = 0;
+    bool hasAnim = false;
+    if (bs.readBit(hasAnim) && hasAnim) {
+        bs.read(animId);
+        bs.read(animFlags);
+    }
+
     auto &p = players_[pid];
     p.id = pid;
     p.vehicleId = 0;
     p.seatId = 0;
     p.pos[0] = px; p.pos[1] = py; p.pos[2] = pz;
     p.vel[0] = vx; p.vel[1] = vy; p.vel[2] = vz;
+    p.specialAction = spec;
+    p.animId = animId;
+    p.animFlags = animFlags;
+    p.keys = keys;
     // Extract Z heading from GTA quaternion (w, x, y, z)
     float siny = 2.0f * (qw * qz + qx * qy);
     float cosy = 1.0f - 2.0f * (qy * qy + qz * qz);
@@ -1136,6 +1542,141 @@ void RakNetClient::handleVehicleSync(const uint8_t *data, size_t bitLen, uint32_
     v.siren = siren ? 1 : 0;
 
     if (cb_.onVehicleSync) cb_.onVehicleSync(p, v);
+}
+
+void RakNetClient::handlePassengerSync(const uint8_t *data, size_t bitLen, uint32_t nowMs) {
+    BitStream bs(data, (bitLen + 7) >> 3);
+    bs.ignoreBytes(1);  // ID_PASSENGER_SYNC
+    PassengerData ps;
+    uint16_t packed = 0;
+    if (!bs.read(ps.playerId) || !bs.read(ps.vehicleId) || !bs.read(packed) ||
+        !bs.read(ps.health) || !bs.read(ps.armour) ||
+        !bs.read(ps.lrKey) || !bs.read(ps.udKey) || !bs.read(ps.keys) ||
+        !bs.read(ps.pos[0]) || !bs.read(ps.pos[1]) || !bs.read(ps.pos[2])) {
+        return;
+    }
+    ps.seatId = static_cast<uint8_t>(packed & 0x3F);
+    ps.driveBy = ((packed >> 6) & 1) != 0;
+    ps.cuffed = ((packed >> 7) & 1) != 0;
+    ps.weaponId = static_cast<uint8_t>((packed >> 8) & 0x3F);
+    ps.additionalKey = static_cast<uint8_t>((packed >> 14) & 0x03);
+
+    auto &p = players_[ps.playerId];
+    p.id = ps.playerId;
+    p.vehicleId = ps.vehicleId;
+    p.seatId = ps.seatId;
+    p.pos[0] = ps.pos[0]; p.pos[1] = ps.pos[1]; p.pos[2] = ps.pos[2];
+    p.health = ps.health;
+    p.armour = ps.armour;
+    p.weapon = ps.weaponId;
+    p.lastSyncMs = nowMs;
+
+    if (cb_.onPassengerSync) cb_.onPassengerSync(ps);
+}
+
+void RakNetClient::handleAimSync(const uint8_t *data, size_t bitLen, uint32_t) {
+    BitStream bs(data, (bitLen + 7) >> 3);
+    bs.ignoreBytes(1);  // ID_AIM_SYNC
+    AimData aim;
+    if (!bs.read(aim.playerId) || !bs.read(aim.camMode) ||
+        !bs.read(aim.front[0]) || !bs.read(aim.front[1]) || !bs.read(aim.front[2]) ||
+        !bs.read(aim.camPos[0]) || !bs.read(aim.camPos[1]) || !bs.read(aim.camPos[2]) ||
+        !bs.read(aim.aimZ) || !bs.read(aim.zoomWepState) || !bs.read(aim.aspectRatio)) {
+        return;
+    }
+    if (cb_.onAimSync) cb_.onAimSync(aim);
+}
+
+void RakNetClient::handleBulletSync(const uint8_t *data, size_t bitLen, uint32_t) {
+    BitStream bs(data, (bitLen + 7) >> 3);
+    bs.ignoreBytes(1);  // ID_BULLET_SYNC
+    BulletData b;
+    if (!bs.read(b.shooterId) || !bs.read(b.hitType) || !bs.read(b.hitId) ||
+        !bs.read(b.origin[0]) || !bs.read(b.origin[1]) || !bs.read(b.origin[2]) ||
+        !bs.read(b.hitPos[0]) || !bs.read(b.hitPos[1]) || !bs.read(b.hitPos[2]) ||
+        !bs.read(b.offset[0]) || !bs.read(b.offset[1]) || !bs.read(b.offset[2]) ||
+        !bs.read(b.weaponId)) {
+        return;
+    }
+    if (cb_.onBulletSync) cb_.onBulletSync(b);
+}
+
+void RakNetClient::sendPassengerSync(const PassengerData &s) {
+    if (state_ < ConnState::Spawned || s.vehicleId == 0) return;
+    uint16_t packed = static_cast<uint16_t>(
+        (s.seatId & 0x3F) |
+        ((s.driveBy ? 1u : 0u) << 6) |
+        ((s.cuffed ? 1u : 0u) << 7) |
+        ((s.weaponId & 0x3F) << 8) |
+        ((s.additionalKey & 0x03) << 14));
+    BitStream bs;
+    bs.write(ID_PASSENGER_SYNC);
+    bs.write(s.vehicleId);
+    bs.write(packed);
+    bs.write(s.health);
+    bs.write(s.armour);
+    bs.write(s.lrKey);
+    bs.write(s.udKey);
+    bs.write(s.keys);
+    bs.write(s.pos[0]); bs.write(s.pos[1]); bs.write(s.pos[2]);
+    sendPacket(bs.data(), bs.bitsUsed(), REL_UNRELIABLE, 0);
+}
+
+void RakNetClient::sendAimSync(const AimData &a) {
+    if (state_ < ConnState::Spawned) return;
+    BitStream bs;
+    bs.write(ID_AIM_SYNC);
+    bs.write(a.camMode);
+    bs.write(a.front[0]); bs.write(a.front[1]); bs.write(a.front[2]);
+    bs.write(a.camPos[0]); bs.write(a.camPos[1]); bs.write(a.camPos[2]);
+    bs.write(a.aimZ);
+    bs.write(a.zoomWepState);
+    bs.write(a.aspectRatio);
+    sendPacket(bs.data(), bs.bitsUsed(), REL_UNRELIABLE, 0);
+}
+
+void RakNetClient::sendBulletSync(const BulletData &b) {
+    if (state_ < ConnState::Spawned) return;
+    BitStream bs;
+    bs.write(ID_BULLET_SYNC);
+    bs.write(b.hitType);
+    bs.write(b.hitId);
+    bs.write(b.origin[0]); bs.write(b.origin[1]); bs.write(b.origin[2]);
+    bs.write(b.hitPos[0]); bs.write(b.hitPos[1]); bs.write(b.hitPos[2]);
+    bs.write(b.offset[0]); bs.write(b.offset[1]); bs.write(b.offset[2]);
+    bs.write(b.weaponId);
+    sendPacket(bs.data(), bs.bitsUsed(), REL_RELIABLE, 0);
+}
+
+void RakNetClient::sendGiveTakeDamage(bool taking, uint16_t playerId, float damage, uint32_t weaponId, uint32_t bodyPart) {
+    if (state_ < ConnState::Spawned) return;
+    BitStream bs;
+    bs.writeBit(taking);
+    bs.write(playerId);
+    bs.write(damage);
+    bs.write(weaponId);
+    bs.write(bodyPart);
+    sendRpc(RPC_GIVE_TAKE_DAMAGE, bs.data(), bs.bitsUsed());
+}
+
+void RakNetClient::sendClientCheckResponse(uint8_t type, uint32_t addr, uint8_t result) {
+    if (state_ < ConnState::Connected) return;
+    BitStream bs;
+    bs.write(type);
+    bs.write(addr);
+    bs.write(result);
+    sendRpc(RPC_CLIENT_CHECK, bs.data(), bs.bitsUsed());
+}
+
+void RakNetClient::sendVehicleDamageStatus(const VehicleDamage &dmg) {
+    if (state_ < ConnState::Spawned || dmg.vehicleId == 0) return;
+    BitStream bs;
+    bs.write(dmg.vehicleId);
+    bs.write(dmg.panels);
+    bs.write(dmg.doors);
+    bs.write(dmg.lights);
+    bs.write(dmg.tyres);
+    sendRpc(RPC_VEHICLE_DAMAGE_STATUS, bs.data(), bs.bitsUsed());
 }
 
 void RakNetClient::sendInCarSync(const InCarData &s) {

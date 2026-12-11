@@ -1,4 +1,5 @@
-// OPFS + IndexedDB-fallback HTTP Range virtual filesystem for sa_modern WebAssembly.
+// 3-tier persistent HTTP Range virtual filesystem for sa_modern WebAssembly:
+// RAM LRU -> OPFS -> Cache Storage API -> IndexedDB -> HTTP Range / CDN.
 // Streams large GTA:SA archives (gta3.img, gta_int.img, audio/sfx/*) in 256 KB aligned chunks
 // instead of preloading gigabytes into browser RAM. Works on Chrome and Safari.
 (function (root) {
@@ -6,8 +7,9 @@
 
   const CHUNK_SIZE = 256 * 1024; // 256 KB aligned blocks
   const MAX_RAM_CHUNKS = 256;    // ~64 MB hot LRU in JS RAM
-  const CACHE_DIR = 'sa_modern_v023_chunks';
-  const IDB_NAME = 'sa_modern_v023_cache';
+  const CACHE_DIR = 'sa_modern_v024_chunks';
+  const CACHE_API_NAME = 'sa_modern_assets_v1';
+  const IDB_NAME = 'sa_modern_v024_cache';
   const IDB_STORE = 'chunks';
 
   function fnv1aHex(str) {
@@ -23,10 +25,20 @@
     constructor() {
       this.mode = 'none';
       this.opfsDir = null;
+      this.cacheApi = null;
       this.idb = null;
     }
 
     async init() {
+      // Open Browser Cache Storage API in parallel as secondary/primary CDN chunk cache
+      try {
+        if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
+          this.cacheApi = await caches.open(CACHE_API_NAME);
+        }
+      } catch (e) {
+        this.cacheApi = null;
+      }
+
       // Prefer OPFS when createWritable() is available (Chrome & modern Safari).
       try {
         if (navigator.storage && navigator.storage.getDirectory) {
@@ -38,12 +50,17 @@
             await w.write(new Uint8Array([1]));
             await w.close();
             this.opfsDir = dir;
-            this.mode = 'opfs';
+            this.mode = this.cacheApi ? 'opfs+cache' : 'opfs';
             return;
           }
         }
       } catch (e) {
-        // Fall back to IndexedDB (e.g. Safari private mode or older WebKit main thread)
+        // Fall through to Cache Storage / IndexedDB
+      }
+
+      if (this.cacheApi) {
+        this.mode = 'cache-storage';
+        return;
       }
 
       try {
@@ -63,17 +80,27 @@
       }
     }
 
+    _cacheUrl(key) {
+      return 'https://sa-modern-chunk.local/' + encodeURIComponent(key);
+    }
+
     async get(key) {
-      if (this.mode === 'opfs') {
+      if (this.opfsDir) {
         try {
           const fh = await this.opfsDir.getFileHandle(key);
           const file = await fh.getFile();
           return new Uint8Array(await file.arrayBuffer());
         } catch (e) {
-          return null;
+          // miss in OPFS, check Cache Storage fallback
         }
       }
-      if (this.mode === 'idb') {
+      if (this.cacheApi) {
+        try {
+          const match = await this.cacheApi.match(this._cacheUrl(key));
+          if (match) return new Uint8Array(await match.arrayBuffer());
+        } catch (e) {}
+      }
+      if (this.idb) {
         return new Promise((resolve) => {
           try {
             const tx = this.idb.transaction(IDB_STORE, 'readonly');
@@ -89,18 +116,28 @@
     }
 
     async put(key, bytes) {
-      if (this.mode === 'opfs') {
+      if (this.opfsDir) {
         try {
           const fh = await this.opfsDir.getFileHandle(key, { create: true });
           const w = await fh.createWritable();
           await w.write(bytes);
           await w.close();
-        } catch (e) {
-          // Ignore quota errors; RAM cache still serves current session
-        }
-        return;
+          return;
+        } catch (e) {}
       }
-      if (this.mode === 'idb') {
+      if (this.cacheApi) {
+        try {
+          const resp = new Response(bytes, {
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Cache-Control': 'public, max-age=31536000, immutable',
+            },
+          });
+          await this.cacheApi.put(this._cacheUrl(key), resp);
+          return;
+        } catch (e) {}
+      }
+      if (this.idb) {
         try {
           const tx = this.idb.transaction(IDB_STORE, 'readwrite');
           tx.objectStore(IDB_STORE).put(bytes, key);
@@ -110,8 +147,10 @@
   }
 
   class SaWebFS {
-    constructor(assetsBaseUrl) {
+    constructor(assetsBaseUrl, opts) {
       this.assetsBaseUrl = assetsBaseUrl.replace(/\/+$/, '');
+      this.cdnBaseUrl = (opts && opts.cdnOrigin) ? opts.cdnOrigin.replace(/\/+$/, '') : '';
+      this.manifestVersion = 'v1';
       this.entries = [];        // [{ id, key, rel, hash, size }]
       this.byKey = new Map();   // lowercase rel path -> entry
       this.dirSet = new Set();  // lowercase dir paths
@@ -131,19 +170,24 @@
 
     async init() {
       await this.store.init();
-      const resp = await fetch(this.assetsBaseUrl + '/manifest.json');
+      const manifestUrl = (this.cdnBaseUrl || this.assetsBaseUrl) + '/manifest.json';
+      const resp = await fetch(manifestUrl);
       if (!resp.ok) {
         throw new Error('Failed to fetch manifest.json: HTTP ' + resp.status);
       }
       const manifest = await resp.json();
+      if (manifest.version) this.manifestVersion = String(manifest.version);
+      if (!this.cdnBaseUrl && manifest.cdnOrigin) {
+        this.cdnBaseUrl = String(manifest.cdnOrigin).replace(/\/+$/, '');
+      }
       let id = 0;
       for (const item of manifest.files) {
         const rel = item.p;
         const key = rel.toLowerCase();
-        const entry = { id: id++, key, rel, hash: fnv1aHex(key), size: item.s };
+        const fileHash = item.h || fnv1aHex(this.manifestVersion + ':' + key);
+        const entry = { id: id++, key, rel, hash: fileHash, size: item.s };
         this.entries.push(entry);
         this.byKey.set(key, entry);
-        // Record every parent directory
         let slash = key.indexOf('/');
         while (slash !== -1) {
           this.dirSet.add(key.slice(0, slash));
@@ -152,6 +196,28 @@
       }
       this.dirs = Array.from(this.dirSet).sort();
       return this;
+    }
+
+    // Device-aware background prefetch of small startup files (2 concurrent on touch, 8 on desktop)
+    async prefetchStartup(patterns) {
+      const isCoarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+      const concurrency = isCoarse ? 2 : 8;
+      const targets = [];
+      for (const e of this.entries) {
+        if (e.size > 0 && e.size <= CHUNK_SIZE && patterns.some((p) => e.key.endsWith(p))) {
+          targets.push(e);
+        }
+      }
+      let idx = 0;
+      const worker = async () => {
+        while (idx < targets.length) {
+          const entry = targets[idx++];
+          try { await this._loadChunk(entry, 0); } catch (e) {}
+        }
+      };
+      const jobs = [];
+      for (let i = 0; i < Math.min(concurrency, targets.length); i++) jobs.push(worker());
+      await Promise.all(jobs);
     }
 
     lookup(key) {
@@ -166,7 +232,6 @@
     _ramGet(chunkKey) {
       const data = this.ram.get(chunkKey);
       if (!data) return null;
-      // Refresh LRU position
       this.ram.delete(chunkKey);
       this.ram.set(chunkKey, data);
       return data;
@@ -181,8 +246,6 @@
       }
     }
 
-    // Fast synchronous read when every required chunk is already resident in RAM LRU.
-    // Returns bytes copied, or -2 on cache miss (caller falls back to async readRange).
     readHot(fileId, offset, len, dstPtr) {
       const entry = this.entries[fileId];
       if (!entry) return -1;
@@ -230,21 +293,20 @@
         }
         const start = chunkIdx * CHUNK_SIZE;
         const end = Math.min(entry.size - 1, start + CHUNK_SIZE - 1);
-        const url = this.assetsBaseUrl + '/' + entry.rel.split('/').map(encodeURIComponent).join('/');
+        const base = this.cdnBaseUrl || this.assetsBaseUrl;
+        const url = base + '/' + entry.rel.split('/').map(encodeURIComponent).join('/');
         const headers = entry.size <= CHUNK_SIZE ? {} : { Range: 'bytes=' + start + '-' + end };
         const resp = await fetch(url, { headers });
         if (!resp.ok && resp.status !== 206) {
           throw new Error('Range fetch failed ' + resp.status + ' for ' + entry.rel);
         }
         let bytes = new Uint8Array(await resp.arrayBuffer());
-        // Handle servers that ignore Range on small files or return whole body
         if (resp.status === 200 && entry.size > CHUNK_SIZE && bytes.byteLength === entry.size) {
           bytes = bytes.slice(start, end + 1);
         }
         this.stats.netFetches++;
         this.stats.netBytes += bytes.byteLength;
         this._ramPut(ck, bytes);
-        // Persist asynchronously so we never stall the frame on OPFS disk flush
         this.store.put(ck, bytes);
         return bytes;
       })();

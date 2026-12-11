@@ -218,6 +218,14 @@ public:
         return readBits(reinterpret_cast<uint8_t *>(&out[0]), size_t(len) * 8, true);
     }
 
+    bool readDynStr16(std::string &out) {
+        uint16_t len = 0;
+        if (!read(len) || len > 4096) return false;
+        out.resize(len);
+        if (len == 0) return true;
+        return readBits(reinterpret_cast<uint8_t *>(&out[0]), size_t(len) * 8, true);
+    }
+
     bool readDynStr32(std::string &out) {
         uint32_t len = 0;
         if (!read(len) || len > 4096) return false;

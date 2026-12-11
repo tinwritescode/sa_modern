@@ -79,6 +79,10 @@ struct RemotePlayer {
     uint8_t health = 100;
     uint8_t armour = 0;
     uint8_t weapon = 0;
+    uint8_t specialAction = 0;
+    uint16_t animId = 0;
+    uint16_t animFlags = 0;
+    uint16_t keys = 0;
     uint32_t lastSyncMs = 0;
 };
 
@@ -111,6 +115,162 @@ struct WorldObject {
     float pos[3] = {0, 0, 0};
     float rot[3] = {0, 0, 0};  // degrees
     float drawDistance = 0.0f;
+    uint16_t attachVehicleId = 0xFFFF;
+    uint16_t attachObjectId = 0xFFFF;
+    float attachOffset[3] = {0, 0, 0};
+    float attachRot[3] = {0, 0, 0};
+    bool attachSyncRot = false;
+};
+
+struct ObjectMaterial {
+    uint16_t objectId = 0;
+    uint8_t type = 0;  // 1 = texture/color, 2 = text
+    uint8_t slot = 0;
+    uint16_t modelId = 0;
+    std::string txdName;
+    std::string texName;
+    uint32_t colorAbgr = 0;
+    std::string text;
+};
+
+struct ObjectMoveData {
+    uint16_t objectId = 0;
+    float curPos[3] = {0, 0, 0};
+    float targetPos[3] = {0, 0, 0};
+    float speed = 0.0f;
+    float targetRot[3] = {-1000.0f, -1000.0f, -1000.0f};
+};
+
+struct VehicleParams {
+    uint16_t vehicleId = 0;
+    uint8_t engine = 0;
+    uint8_t lights = 0;
+    uint8_t alarm = 0;
+    uint8_t doors = 0;
+    uint8_t bonnet = 0;
+    uint8_t boot = 0;
+    uint8_t objective = 0;
+    uint8_t siren = 0;
+    uint8_t doorDriver = 0;
+    uint8_t doorPassenger = 0;
+    uint8_t doorBackLeft = 0;
+    uint8_t doorBackRight = 0;
+    uint8_t windowDriver = 0;
+    uint8_t windowPassenger = 0;
+    uint8_t windowBackLeft = 0;
+    uint8_t windowBackRight = 0;
+};
+
+struct VehicleDamage {
+    uint16_t vehicleId = 0;
+    uint32_t panels = 0;
+    uint32_t doors = 0;
+    uint8_t lights = 0;
+    uint8_t tyres = 0;
+};
+
+struct AnimRequest {
+    uint16_t entityId = 0;
+    std::string lib;
+    std::string name;
+    float delta = 4.1f;
+    bool loop = false;
+    bool lockX = false;
+    bool lockY = false;
+    bool freeze = false;
+    uint32_t timeMs = 0;
+};
+
+struct WorldActor {
+    uint16_t id = 0;
+    uint32_t skin = 0;
+    float pos[3] = {0, 0, 0};
+    float angle = 0.0f;
+    float health = 100.0f;
+    bool invulnerable = true;
+};
+
+struct AttachedObjectInfo {
+    uint16_t playerId = 0;
+    uint32_t index = 0;
+    bool create = false;
+    uint32_t modelId = 0;
+    uint32_t bone = 0;
+    float offset[3] = {0, 0, 0};
+    float rot[3] = {0, 0, 0};
+    float scale[3] = {1, 1, 1};
+    uint32_t color1 = 0;
+    uint32_t color2 = 0;
+};
+
+struct PassengerData {
+    uint16_t playerId = 0;
+    uint16_t vehicleId = 0;
+    uint8_t seatId = 1;
+    bool driveBy = false;
+    bool cuffed = false;
+    uint8_t weaponId = 0;
+    uint8_t additionalKey = 0;
+    uint8_t health = 100;
+    uint8_t armour = 0;
+    uint16_t lrKey = 0;
+    uint16_t udKey = 0;
+    uint16_t keys = 0;
+    float pos[3] = {0, 0, 0};
+};
+
+struct AimData {
+    uint16_t playerId = 0;
+    uint8_t camMode = 4;
+    float front[3] = {0, 1, 0};
+    float camPos[3] = {0, 0, 0};
+    float aimZ = 0.0f;
+    uint8_t zoomWepState = 0;
+    uint8_t aspectRatio = 0x55;
+};
+
+struct BulletData {
+    uint16_t shooterId = 0;
+    uint8_t hitType = 0;  // 0=NONE, 1=PLAYER, 2=VEHICLE, 3=OBJECT, 4=PLAYER_OBJECT
+    uint16_t hitId = 0xFFFF;
+    float origin[3] = {0, 0, 0};
+    float hitPos[3] = {0, 0, 0};
+    float offset[3] = {0, 0, 0};
+    uint8_t weaponId = 0;
+};
+
+struct GangZoneInfo {
+    int16_t id = 0;
+    float minX = 0, minY = 0, maxX = 0, maxY = 0;
+    uint32_t colorAbgr = 0;
+};
+
+struct MapIconInfo {
+    uint8_t id = 0;
+    float pos[3] = {0, 0, 0};
+    uint8_t type = 0;
+    uint32_t colorRgba = 0xFFFFFFFF;
+    uint8_t style = 0;
+};
+
+struct TextDrawInfo {
+    uint16_t id = 0;
+    uint8_t flags = 0;
+    float letterX = 0.4f, letterY = 1.0f;
+    uint32_t letterColorAbgr = 0xFFFFFFFF;
+    float textSizeX = 640.0f, textSizeY = 480.0f;
+    uint32_t boxColorAbgr = 0;
+    uint8_t shadow = 1;
+    uint8_t outline = 0;
+    uint32_t bgColorAbgr = 0xFF000000;
+    uint8_t style = 1;
+    uint8_t selectable = 0;
+    float posX = 0.0f, posY = 0.0f;
+    uint16_t model = 0;
+    float rot[3] = {0, 0, 0};
+    float zoom = 1.0f;
+    int16_t color1 = -1, color2 = -1;
+    std::string text;
 };
 
 struct RemovedBuilding {
@@ -183,6 +343,50 @@ struct Callbacks {
     std::function<void(int32_t pickupId)> onPickupDestroy;
     std::function<void(const CustomModelDef &def)> onCustomModelDef;
     std::function<void(uint8_t fileType, uint32_t checksum, const std::string &url)> onCustomModelUrl;
+    // Mốc 1: Gameplay, state, animations, dynamic objects, actors, passenger, attached, anticheat
+    std::function<void(float x, float y, float z, float size)> onSetCheckpoint;
+    std::function<void()> onDisableCheckpoint;
+    std::function<void(uint8_t type, float x, float y, float z, float nx, float ny, float nz, float size)> onSetRaceCheckpoint;
+    std::function<void()> onDisableRaceCheckpoint;
+    std::function<void(bool controllable)> onToggleControllable;
+    std::function<void(float health)> onSetPlayerHealth;
+    std::function<void(float armour)> onSetPlayerArmour;
+    std::function<void(uint16_t vehicleId, float health)> onSetVehicleHealth;
+    std::function<void()> onRemoveFromVehicle;
+    std::function<void(const VehicleParams &params)> onSetVehicleParams;
+    std::function<void(uint32_t style, uint32_t timeMs, const std::string &text)> onGameText;
+    std::function<void(const AnimRequest &anim)> onApplyAnimation;
+    std::function<void(uint16_t playerId)> onClearAnimations;
+    std::function<void(uint8_t action)> onSetSpecialAction;
+    std::function<void(const ObjectMoveData &mv)> onMoveObject;
+    std::function<void(uint16_t objectId)> onStopObject;
+    std::function<void(const ObjectMaterial &mat)> onSetObjectMaterial;
+    std::function<void(uint16_t objectId, uint16_t playerId, float ox, float oy, float oz, float rx, float ry, float rz)> onAttachObjectToPlayer;
+    std::function<void(const WorldActor &actor)> onActorShow;
+    std::function<void(uint16_t actorId)> onActorHide;
+    std::function<void(const AnimRequest &anim)> onActorApplyAnim;
+    std::function<void(uint16_t actorId)> onActorClearAnim;
+    std::function<void(const PassengerData &ps)> onPassengerSync;
+    std::function<void(const AttachedObjectInfo &ao)> onAttachedObject;
+    std::function<void(uint8_t type, uint32_t addr, uint16_t offset, uint16_t count)> onClientCheck;
+    // Mốc 2: Combat / PvP & Auxiliaries
+    std::function<void(uint32_t weaponId, uint32_t ammo)> onGiveWeapon;
+    std::function<void()> onResetWeapons;
+    std::function<void(uint32_t weaponId)> onSetArmedWeapon;
+    std::function<void(const AimData &aim)> onAimSync;
+    std::function<void(const BulletData &bullet)> onBulletSync;
+    std::function<void(const std::string &url, float x, float y, float z, float dist, bool usePos)> onPlayAudioStream;
+    std::function<void()> onStopAudioStream;
+    std::function<void(const VehicleDamage &dmg)> onVehicleDamageStatus;
+    std::function<void(const GangZoneInfo &gz)> onGangZoneShow;
+    std::function<void(int16_t id)> onGangZoneHide;
+    std::function<void(int16_t id, uint32_t colorAbgr)> onGangZoneFlash;
+    std::function<void(int16_t id)> onGangZoneStopFlash;
+    std::function<void(const MapIconInfo &icon)> onMapIconSet;
+    std::function<void(uint8_t id)> onMapIconRemove;
+    std::function<void(const TextDrawInfo &td)> onTextDrawShow;
+    std::function<void(uint16_t id)> onTextDrawHide;
+    std::function<void(uint16_t id, const std::string &text)> onTextDrawSetString;
     std::function<void(uint8_t rpcId)> onUnhandledRpc;
 };
 
@@ -206,6 +410,12 @@ public:
     // Gameplay outbound APIs (active once state() >= ConnState::Spawned).
     void sendOnFootSync(const OnFootData &sync);
     void sendInCarSync(const InCarData &sync);
+    void sendPassengerSync(const PassengerData &sync);
+    void sendAimSync(const AimData &aim);
+    void sendBulletSync(const BulletData &bullet);
+    void sendGiveTakeDamage(bool taking, uint16_t playerId, float damage, uint32_t weaponId, uint32_t bodyPart);
+    void sendClientCheckResponse(uint8_t type, uint32_t addr, uint8_t result);
+    void sendVehicleDamageStatus(const VehicleDamage &dmg);
     void sendEnterVehicle(uint16_t vehicleId, uint8_t passenger = 0);
     void sendExitVehicle(uint16_t vehicleId);
     void sendDialogResponse(int16_t dialogId, uint8_t response, int16_t listItem, const std::string &inputText);
@@ -242,6 +452,9 @@ private:
     void handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, uint32_t nowMs);
     void handleFootSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
     void handleVehicleSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
+    void handlePassengerSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
+    void handleAimSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
+    void handleBulletSync(const uint8_t *data, size_t bitLen, uint32_t nowMs);
 
     Callbacks cb_;
     ConnState state_ = ConnState::Disconnected;
