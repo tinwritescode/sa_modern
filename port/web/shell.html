@@ -164,6 +164,7 @@
     const mpNick = params.get('nick') || ('Web_' + Math.floor(100 + Math.random() * 900));
     const mpSport = params.get('sport') || '7777';
     const mpPass = params.get('pass') || '';
+    const mpDL = params.get('dl') || '';
 
     const canvas = document.getElementById('canvas');
     const hudStats = document.getElementById('hudStats');
@@ -201,6 +202,24 @@
       if (logLines.length > 7) logLines.shift();
       logEl.textContent = logLines.join('\n');
     }
+
+    const utf8Strict = new TextDecoder('utf-8', { fatal: true });
+    let cp1258Decoder = null;
+    try { cp1258Decoder = new TextDecoder('windows-1258'); } catch (e) {}
+    globalThis.__saDecodeSampStr = function (ptr) {
+      if (!ptr) return '';
+      const heap = Module.HEAPU8;
+      let end = ptr;
+      while (heap[end] !== 0) end++;
+      if (end === ptr) return '';
+      const bytes = heap.subarray(ptr, end);
+      try {
+        return utf8Strict.decode(bytes);
+      } catch (e) {
+        if (cp1258Decoder) return cp1258Decoder.decode(bytes).normalize('NFC');
+        return UTF8ToString(ptr);
+      }
+    };
 
     function renderSampColorText(container, text, defaultColor) {
       let curColor = defaultColor || '#ffffff';
@@ -535,6 +554,7 @@
             ENV.GTASA_MP_NICK = mpNick;
             ENV.GTASA_MP_SPORT = mpSport;
             if (mpPass) ENV.GTASA_MP_PASS = mpPass;
+            if (mpDL === '1') ENV.GTASA_MP_DL = '1';
           }
           if (autoPlay || mpWsUrl || params.get('play') !== '0') {
             ENV.GTASA_PORT_PLAY = '1';

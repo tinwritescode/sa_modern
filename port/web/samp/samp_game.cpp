@@ -105,7 +105,7 @@ EM_JS(void, js_mp_send_raw, (const uint8_t *ptr, int len), {
 });
 
 EM_JS(void, js_mp_chat, (uint32_t rgba, const char *textPtr), {
-    if (globalThis.__saMpChat) globalThis.__saMpChat(rgba >>> 0, UTF8ToString(textPtr));
+    if (globalThis.__saMpChat) globalThis.__saMpChat(rgba >>> 0, globalThis.__saDecodeSampStr(textPtr));
 });
 
 EM_JS(void, js_mp_status, (const char *statusPtr, int playerId, int playerCount, int vehCount), {
@@ -114,13 +114,8 @@ EM_JS(void, js_mp_status, (const char *statusPtr, int playerId, int playerCount,
 
 EM_JS(void, js_mp_dialog, (int id, int style, const char *titlePtr, const char *btn1Ptr, const char *btn2Ptr, const char *bodyPtr), {
     if (globalThis.__saMpDialog) {
-        globalThis.__saMpDialog(
-            id, style,
-            UTF8ToString(titlePtr),
-            UTF8ToString(btn1Ptr),
-            UTF8ToString(btn2Ptr),
-            UTF8ToString(bodyPtr)
-        );
+        const dec = globalThis.__saDecodeSampStr;
+        globalThis.__saMpDialog(id, style, dec(titlePtr), dec(btn1Ptr), dec(btn2Ptr), dec(bodyPtr));
     }
 });
 
@@ -470,6 +465,12 @@ void SetupClientCallbacks() {
                      dlg.id, dlg.style, dlg.title.c_str());
         js_mp_dialog(dlg.id, dlg.style, dlg.title.c_str(), dlg.button1.c_str(), dlg.button2.c_str(), dlg.body.c_str());
     };
+    cb.onUnhandledRpc = [](uint8_t rpcId) {
+        static uint32_t seen[256] = {};
+        if (++seen[rpcId] == 1) {
+            std::fprintf(stderr, "[samp_mp] unhandled RPC %u (first occurrence)\n", rpcId);
+        }
+    };
     gClient.setCallbacks(std::move(cb));
 }
 
@@ -702,8 +703,10 @@ EMSCRIPTEN_KEEPALIVE void SampWebOnWsOpen() {
     const char *nick = std::getenv("GTASA_MP_NICK");
     const char *sportEnv = std::getenv("GTASA_MP_SPORT");
     const char *passEnv = std::getenv("GTASA_MP_PASS");
+    const char *dlEnv = std::getenv("GTASA_MP_DL");
     uint16_t sport = (sportEnv && sportEnv[0]) ? static_cast<uint16_t>(std::atoi(sportEnv)) : 7777;
-    gClient.connect(nick ? nick : "WebPlayer", sport, passEnv ? passEnv : "");
+    bool useDL = (dlEnv && std::strcmp(dlEnv, "1") == 0);
+    gClient.connect(nick ? nick : "WebPlayer", sport, passEnv ? passEnv : "", useDL);
 }
 
 EMSCRIPTEN_KEEPALIVE void SampWebOnWsMessage(const uint8_t *data, int len) {

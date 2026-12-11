@@ -122,6 +122,10 @@ struct Callbacks {
     std::function<void(uint16_t playerId, uint16_t vehicleId)> onRemoteExitVehicle;
     std::function<void(uint16_t vehicleId, uint8_t seatId)> onPutLocalInVehicle;
     std::function<void(const DialogInfo &dlg)> onShowDialog;
+    std::function<void(float x, float y, float z)> onCameraPos;
+    std::function<void(float x, float y, float z)> onCameraLookAt;
+    std::function<void()> onCameraBehind;
+    std::function<void(uint8_t rpcId)> onUnhandledRpc;
 };
 
 // Pure crypto helpers exposed for unit testing.
@@ -132,7 +136,7 @@ class RakNetClient {
 public:
     void setCallbacks(Callbacks cb) { cb_ = std::move(cb); }
 
-    void connect(const std::string &nickname, uint16_t serverPort, const std::string &password = "");
+    void connect(const std::string &nickname, uint16_t serverPort, const std::string &password = "", bool useDL = false);
     void disconnect();
 
     // Feed one raw incoming UDP datagram received from WebSocket relay (or UDP socket).
@@ -159,6 +163,8 @@ public:
     const SpawnInfo &spawnInfo() const { return spawnInfo_; }
     const std::map<uint16_t, RemotePlayer> &players() const { return players_; }
     const std::map<uint16_t, RemoteVehicle> &vehicles() const { return vehicles_; }
+    const std::map<uint8_t, uint32_t> &rpcStats() const { return rpcCounts_; }
+    uint32_t customModelCount() const { return customModelCount_; }
 
 private:
     struct SplitAssembly {
@@ -191,12 +197,19 @@ private:
     uint32_t lastHandshakeMs_ = 0;
     uint32_t lastPingMs_ = 0;
     uint32_t lastAckFlushMs_ = 0;
+    bool useDL_ = false;
+    bool finishDownloadSent_ = false;
+    bool spectating_ = false;
+    uint32_t initGameMs_ = 0;
+    uint32_t customModelCount_ = 0;
+    uint32_t lastModelReqMs_ = 0;
     bool spawnRequested_ = false;
     SpawnInfo spawnInfo_;
     std::vector<uint16_t> pendingAcks_;
     std::map<uint16_t, SplitAssembly> splitPackets_;
     std::map<uint16_t, RemotePlayer> players_;
     std::map<uint16_t, RemoteVehicle> vehicles_;
+    std::map<uint8_t, uint32_t> rpcCounts_;
 };
 
 }  // namespace samp

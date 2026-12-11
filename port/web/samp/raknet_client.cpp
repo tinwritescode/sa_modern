@@ -40,7 +40,8 @@ constexpr uint8_t REL_RELIABLE_ORDERED = 9;
 constexpr uint8_t REL_RELIABLE_SEQ = 10;
 
 constexpr uint16_t SAMP_COOKIE_XOR = 0x6969;
-constexpr uint32_t SAMP_NETGAME_VERSION = 4057;  // SA-MP 0.3.7
+constexpr uint32_t SAMP_NETGAME_VERSION_037 = 4057;   // SA-MP 0.3.7
+constexpr uint32_t SAMP_NETGAME_VERSION_03DL = 4062;  // SA-MP 0.3.DL-R1
 
 // SA-MP / open.mp RPC IDs
 constexpr uint8_t RPC_SET_PLAYER_POS = 12;
@@ -59,6 +60,7 @@ constexpr uint8_t RPC_PUT_PLAYER_IN_VEHICLE = 70;
 constexpr uint8_t RPC_CLIENT_MESSAGE = 93;
 constexpr uint8_t RPC_SET_WORLD_TIME = 94;
 constexpr uint8_t RPC_CHAT = 101;
+constexpr uint8_t RPC_TOGGLE_SPECTATING = 124;
 constexpr uint8_t RPC_REQUEST_CLASS = 128;
 constexpr uint8_t RPC_REQUEST_SPAWN = 129;
 constexpr uint8_t RPC_SERVER_JOIN = 137;
@@ -67,10 +69,16 @@ constexpr uint8_t RPC_INIT_GAME = 139;
 constexpr uint8_t RPC_SET_WEATHER = 152;
 constexpr uint8_t RPC_SET_PLAYER_SKIN = 153;
 constexpr uint8_t RPC_EXIT_VEHICLE = 154;
+constexpr uint8_t RPC_SET_CAMERA_POS = 157;
+constexpr uint8_t RPC_SET_CAMERA_LOOK_AT = 158;
 constexpr uint8_t RPC_SET_VEHICLE_POS = 159;
+constexpr uint8_t RPC_SET_CAMERA_BEHIND = 162;
 constexpr uint8_t RPC_WORLD_PLAYER_REMOVE = 163;
 constexpr uint8_t RPC_WORLD_VEHICLE_ADD = 164;
 constexpr uint8_t RPC_WORLD_VEHICLE_REMOVE = 165;
+constexpr uint8_t RPC_MODEL_REQUEST = 179;
+constexpr uint8_t RPC_FINISH_DOWNLOAD = 184;
+constexpr uint8_t RPC_DOWNLOAD_COMPLETED = 185;
 
 // Compact self-contained SHA-1 for SAMPRakNet::GenerateAuthResponse.
 struct Sha1 {
@@ -221,10 +229,16 @@ void RakNetClient::sendOpenConnRequest(uint16_t cookie) {
     sendEncrypted(pkt, sizeof(pkt));
 }
 
-void RakNetClient::connect(const std::string &nickname, uint16_t serverPort, const std::string &password) {
+void RakNetClient::connect(const std::string &nickname, uint16_t serverPort, const std::string &password, bool useDL) {
     nickname_ = nickname.empty() ? "WebPlayer" : nickname.substr(0, 20);
     password_ = password;
     serverPort_ = serverPort;
+    useDL_ = useDL;
+    finishDownloadSent_ = false;
+    spectating_ = false;
+    initGameMs_ = 0;
+    customModelCount_ = 0;
+    lastModelReqMs_ = 0;
     cookie_ = 0;
     localPlayerId_ = 0;
     challenge_ = 0;
@@ -234,6 +248,7 @@ void RakNetClient::connect(const std::string &nickname, uint16_t serverPort, con
     splitPackets_.clear();
     players_.clear();
     vehicles_.clear();
+    rpcCounts_.clear();
     spawnInfo_ = SpawnInfo{};
     spawnRequested_ = false;
     lastHandshakeMs_ = 0;
@@ -355,6 +370,19 @@ void RakNetClient::tick(uint32_t nowMs) {
         ping.write(ID_INTERNAL_PING);
         ping.write(nowMs);
         sendPacket(ping.data(), ping.bitsUsed(), REL_UNRELIABLE, 0);
+    }
+
+    // In 0.3.DL mode, once ModelRequest (179) stream settles, notify server FinishDownload (184)
+    if (useDL_ && !finishDownloadSent_ && lastModelReqMs_ != 0 && nowMs - lastModelReqMs_ >= 350) {
+        finishDownloadSent_ = true;
+        sendRpc(RPC_FINISH_DOWNLOAD, nullptr, 0);
+    }
+
+    // Auto-spawn only on servers that don't hold the player in TogglePlayerSpectating (RP login screen)
+    if (!spectating_ && !spawnRequested_ && state_ == ConnState::Joined &&
+        initGameMs_ != 0 && nowMs - initGameMs_ >= 600) {
+        spawnRequested_ = true;
+        requestClass(0);
     }
 }
 
@@ -508,13 +536,14 @@ void RakNetClient::handleInternalMessage(const uint8_t *data, size_t bitLen, uin
         sendPacket(nic.data(), nic.bitsUsed(), REL_RELIABLE, 0);
 
         // Send RPC_ClientJoin (25) with valid GPCI serial (hex divisible by 1001)
+        const uint32_t netVer = useDL_ ? SAMP_NETGAME_VERSION_03DL : SAMP_NETGAME_VERSION_037;
         BitStream join;
-        join.write(SAMP_NETGAME_VERSION);
+        join.write(netVer);
         join.write(uint8_t(1));  // modded
         join.writeDynStr8(nickname_);
-        join.write(static_cast<uint32_t>(challenge_ ^ SAMP_NETGAME_VERSION));
+        join.write(static_cast<uint32_t>(challenge_ ^ netVer));
         join.writeDynStr8("3E900000000000000000000000000000000003E9");
-        join.writeDynStr8("0.3.7");
+        join.writeDynStr8(useDL_ ? "0.3.DL-R1" : "0.3.7");
         sendRpc(RPC_CLIENT_JOIN, join.data(), join.bitsUsed());
         return;
     }
@@ -561,27 +590,56 @@ void RakNetClient::handleInternalMessage(const uint8_t *data, size_t bitLen, uin
 }
 
 void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, uint32_t nowMs) {
-    (void)nowMs;
+    rpcCounts_[rpcId]++;
     BitStream bs(data, (bitLen + 7) >> 3);
 
     switch (rpcId) {
     case RPC_INIT_GAME: {
         if (state_ < ConnState::Joined) {
-            setState(ConnState::Joined, "Joined server, requesting spawn...");
+            setState(ConnState::Joined, "Joined server");
         }
-        // If gamemode didn't auto-spawn in OnPlayerConnect, request class 0 so we spawn cleanly.
-        if (!spawnRequested_ && state_ < ConnState::Spawned) {
-            spawnRequested_ = true;
-            requestClass(0);
+        initGameMs_ = nowMs ? nowMs : 1;
+        // In 0.3.DL, if server sent no custom models, still signal FinishDownload cleanly
+        if (useDL_ && !finishDownloadSent_ && lastModelReqMs_ == 0) {
+            lastModelReqMs_ = nowMs;
         }
         return;
     }
+    case RPC_TOGGLE_SPECTATING: {
+        uint32_t toggle = 0;
+        if (bs.read(toggle)) {
+            bool wasSpec = spectating_;
+            spectating_ = (toggle != 0);
+            if (spectating_) {
+                setState(ConnState::Joined, "Spectating (login screen)");
+            } else if (wasSpec && !spawnRequested_ && state_ < ConnState::Spawned) {
+                spawnRequested_ = true;
+                requestClass(0);
+            }
+        }
+        return;
+    }
+    case RPC_MODEL_REQUEST: {
+        uint32_t poolId = 0, count = 0;
+        if (bs.read(poolId) && bs.read(count)) {
+            customModelCount_ = count;
+            lastModelReqMs_ = nowMs;
+            if (!finishDownloadSent_ && count > 0 && poolId + 1 >= count) {
+                finishDownloadSent_ = true;
+                sendRpc(RPC_FINISH_DOWNLOAD, nullptr, 0);
+            }
+        }
+        return;
+    }
+    case RPC_DOWNLOAD_COMPLETED:
+        return;
     case RPC_SET_SPAWN_INFO: {
         uint8_t team = 0, unk = 0;
-        uint32_t skin = 0;
+        uint32_t skin = 0, customSkin = 0;
         float x = 0, y = 0, z = 0, angle = 0;
-        if (bs.read(team) && bs.read(skin) && bs.read(unk) &&
-            bs.read(x) && bs.read(y) && bs.read(z) && bs.read(angle)) {
+        bool ok = bs.read(team) && bs.read(skin);
+        if (ok && useDL_) ok = bs.read(customSkin);
+        if (ok && bs.read(unk) && bs.read(x) && bs.read(y) && bs.read(z) && bs.read(angle)) {
             spawnInfo_.valid = true;
             spawnInfo_.team = team;
             spawnInfo_.skin = skin;
@@ -595,10 +653,11 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
     }
     case RPC_REQUEST_CLASS: {
         uint8_t selectable = 0, team = 0, unk = 0;
-        uint32_t skin = 0;
+        uint32_t skin = 0, customSkin = 0;
         float x = 0, y = 0, z = 0, angle = 0;
-        if (bs.read(selectable) && bs.read(team) && bs.read(skin) && bs.read(unk) &&
-            bs.read(x) && bs.read(y) && bs.read(z) && bs.read(angle)) {
+        bool ok = bs.read(selectable) && bs.read(team) && bs.read(skin);
+        if (ok && useDL_) ok = bs.read(customSkin);
+        if (ok && bs.read(unk) && bs.read(x) && bs.read(y) && bs.read(z) && bs.read(angle)) {
             if (!spawnInfo_.valid) {
                 spawnInfo_.valid = true;
                 spawnInfo_.team = team;
@@ -712,11 +771,12 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
     case RPC_WORLD_PLAYER_ADD: {
         uint16_t pid = 0;
         uint8_t team = 0;
-        uint32_t skin = 0;
+        uint32_t skin = 0, customSkin = 0;
         float x = 0, y = 0, z = 0, angle = 0;
         uint32_t col = 0xFFFFFFFF;
-        if (bs.read(pid) && bs.read(team) && bs.read(skin) &&
-            bs.read(x) && bs.read(y) && bs.read(z) && bs.read(angle) && bs.read(col)) {
+        bool ok = bs.read(pid) && bs.read(team) && bs.read(skin);
+        if (ok && useDL_) ok = bs.read(customSkin);
+        if (ok && bs.read(x) && bs.read(y) && bs.read(z) && bs.read(angle) && bs.read(col)) {
             auto &p = players_[pid];
             p.id = pid;
             p.skin = skin;
@@ -820,7 +880,22 @@ void RakNetClient::handleRpc(uint8_t rpcId, const uint8_t *data, size_t bitLen, 
         }
         return;
     }
+    case RPC_SET_CAMERA_POS: {
+        float x = 0, y = 0, z = 0;
+        if (bs.read(x) && bs.read(y) && bs.read(z) && cb_.onCameraPos) cb_.onCameraPos(x, y, z);
+        return;
+    }
+    case RPC_SET_CAMERA_LOOK_AT: {
+        float x = 0, y = 0, z = 0;
+        if (bs.read(x) && bs.read(y) && bs.read(z) && cb_.onCameraLookAt) cb_.onCameraLookAt(x, y, z);
+        return;
+    }
+    case RPC_SET_CAMERA_BEHIND: {
+        if (cb_.onCameraBehind) cb_.onCameraBehind();
+        return;
+    }
     default:
+        if (cb_.onUnhandledRpc) cb_.onUnhandledRpc(rpcId);
         return;
     }
 }
